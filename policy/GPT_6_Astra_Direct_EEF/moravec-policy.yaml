@@ -1,5 +1,6 @@
 # Sample submission manifest: see INTEGRATION.md#submitting-a-policy.
 schema: moravec.policy/v1
+local_only: true  # needs outbound OpenAI API access
 name: gpt-6-astra-agent
 version: "1.0.0"
 image: registry.example.com/team/astra-agent@sha256:<digest>

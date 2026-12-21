@@ -52,7 +52,9 @@ def _validate_config(action_type: str, robot_action_dim_info: dict, source_type:
     if any(d <= 0 for d in arm_dims) or any(d <= 0 for d in ee_dims):
         raise ValueError("All dimensions in 'arm_dim' and 'ee_dim' must be positive.")
 
-    return list(arm_dims), list(ee_dims), len(arm_dims)
+    # EE poses are xyz + wxyz regardless of the number of revolute joints.
+    widths = [7] * len(arm_dims) if action_type == "ee" else list(arm_dims)
+    return widths, list(ee_dims), len(arm_dims)
 
 
 def _get_state_keys(action_type: str, num_arms: int, source_type: str):

@@ -25,9 +25,9 @@ A policy is a `policy/<name>/model.py` exposing `Model(deploy_cfg)` with `reset(
 | [Pi_05](policy/Pi_05) | Physical Intelligence π0.5 VLA via openpi | GPU |
 | [OpenWAM](policy/OpenWAM) | OpenWAM world-action model | GPU |
 | [MolmoAct2](policy/MolmoAct2) | Ai2 MolmoAct2-BimanualYAM VLA | GPU |
-| [GPT_6_Astra_Direct_EEF](policy/GPT_6_Astra_Direct_EEF) | LLM agent choosing end-effector goals via the OpenAI API | CPU |
+| [GPT_6_Astra_Direct_EEF](policy/GPT_6_Astra_Direct_EEF) | LLM agent choosing end-effector goals via the OpenAI API | CPU, local only |
 
-Each README covers setup, weights, the container, and validating the running container with `moravec-validate`, which requests real inference without executing actions. Model code is installed from its original repository at a pinned commit (or, for MolmoAct2, its pinned Hugging Face snapshot); weights are downloaded separately and never stored in Git or images.
+Each README covers setup, weights, the container, and validating the running container with `moravec-validate`, which requests real inference without executing actions. Model code is installed from its original repository at a pinned commit (or, for MolmoAct2, its pinned Hugging Face snapshot); download weights separately and keep them out of Git. The default GPU images use local mounts. The [station builds](INTEGRATION.md#offline-station-images) include weights for offline inference.
 
 To run a YAM policy closed loop before real evaluation, use the [YAM MuJoCo check](examples/yam_mujoco/README.md): a bimanual YAM tabletop scene with top and wrist cameras for joint or end-effector policy servers.
 
@@ -46,6 +46,6 @@ Matching dimensions do not make a checkpoint compatible: joint order, units, gri
 
 ## Submitting a policy
 
-Package the policy as a container image like the examples and describe it with a `moravec-policy.yaml` manifest. See [Submitting a policy](INTEGRATION.md#submitting-a-policy) for the format; every example folder includes a sample manifest.
+Run `python scripts/new_policy.py my_policy` to generate a folder with matching launch commands. Implement the adapter, build its image, then run `moravec-validate policy/my_policy --submit` against the digest in the manifest. See [Submitting a policy](INTEGRATION.md#submitting-a-policy) for the format; every example folder includes a sample manifest.
 
 Source attribution and licenses are in [THIRD_PARTY.md](THIRD_PARTY.md).

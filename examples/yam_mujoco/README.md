@@ -22,7 +22,7 @@ Set `I2RT_ROOT` instead if you already have an i2rt checkout. Only its robot mod
 
 ## Run
 
-Start a YAM policy server, for example the [MolmoAct2 container](../../policy/MolmoAct2/README.md#container), then:
+Start a YAM policy server, for example the [MolmoAct2 container](../../policy/MolmoAct2/README.md#local-container), then:
 
 ```sh
 python examples/yam_mujoco/run_episode.py --url ws://127.0.0.1:6000 --chunks 20 --out episode.mp4
@@ -43,7 +43,7 @@ The simulation runs on CPU, so it can run on a laptop while the policy runs on a
 - Observation: `instruction`, `vision.{top,left,right}.color`, and `state.{left,right}_arm_joint_state` (6 joint angles, radians) plus `state.{left,right}_ee_joint_state` (gripper, 0 closed to 1 open, i2rt's convention, mapped linearly onto the finger travel).
 - Action: chunks of absolute targets with the same four keys.
 - With `--action-type ee`, state and actions use `{left,right}_ee_pose` instead of joint angles: the fingertip centre (i2rt's `tcp_left`/`tcp_right` sites) as `[x, y, z, qw, qx, qy, qz]` in the world frame (+z up, table at z = 0, left arm base at the origin, right arm base at y = -0.61). Targets are converted to joints with damped least-squares IK (a few millimetres of error in the central workspace). Episodes start from a ready pose with both grippers open, pointing down, 20 cm above the table.
-- Episode ends after `--chunks` policy calls or when the block rests on the plate (`success: true`).
+- Episode ends after `--chunks` policy calls or when the block stays in contact with the plate for 0.25 s at control ticks, within 6 cm of its centre, moving at most 1 cm/s and rotating at most 0.1 rad/s (`success: true`).
 
 ## Notes
 

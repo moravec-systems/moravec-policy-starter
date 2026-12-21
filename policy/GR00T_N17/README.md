@@ -34,7 +34,9 @@ Cosmos-Reason2-2B access and runtime dependencies are required. Its identifier i
 
 Native observations follow the checkpoint's `video`, `state`, and `language` schema. The returned chunk preserves native action names and units; the evaluator performs controller conversion.
 
-## Container quickstart
+## Local container
+
+For offline evaluation use the [station build](../../INTEGRATION.md#offline-station-images). The following commands use a local development image.
 
 This example targets a Linux x86_64 NVIDIA GPU host with Docker and the NVIDIA
 Container Toolkit. It uses the LIBERO checkpoint above; it does not establish
@@ -72,13 +74,12 @@ Start the policy server:
 ```sh
 docker run --rm --name moravec-gr00t --gpus all --shm-size=2g \
   -p 127.0.0.1:6000:6000 -e HF_TOKEN \
-  -v moravec-gr00t-weights:/app/policy/GR00T_N17/checkpoints \
+  -v moravec-gr00t-weights:/app/policy/GR00T_N17/checkpoints:ro \
   -v moravec-gr00t-cache:/cache/huggingface \
   moravec-gr00t:demo
 ```
 
-The weights volume is writable because the current adapter temporarily adjusts
-processor configuration while loading. Use a dedicated volume for this example.
+The adapter writes processor overrides to a temporary directory and can load read-only weights.
 Cosmos files download on first use and are cached. A listening socket/healthy
 container means model initialization completed; it does not prove task success.
 Use `docker logs moravec-gr00t` to inspect startup and

@@ -84,6 +84,11 @@ class WsModelClient:
             self._shutdown_loop()
             raise
 
+    @property
+    def policy_name(self) -> str | None:
+        """Adapter announced by the starter server, if available."""
+        return self._client.policy_name
+
     def _run(self, coro: Coroutine[Any, Any, Any]) -> Any:
         """Run a client coroutine on the background loop and wait for it."""
         if self._loop.is_closed() or not self._loop_thread.is_alive():

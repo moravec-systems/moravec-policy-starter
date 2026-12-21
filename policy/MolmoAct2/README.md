@@ -47,7 +47,9 @@ Defaults use CUDA with bfloat16 and 10 flow-solver steps. CPU/MPS require `devic
 
 Use the existing [WebSocket client](../../INTEGRATION.md#remote-serving). The evaluator owns action execution and scoring. This adapter does not provide a YAM simulator or establish physical task success.
 
-## Container
+## Local container
+
+For offline evaluation use the [station build](../../INTEGRATION.md#offline-station-images). The following commands use a local development image.
 
 Build from the repository root on a Linux NVIDIA GPU host. The image pins Python
 and all Python dependencies; weights and credentials are mounted at runtime.

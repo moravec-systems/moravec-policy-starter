@@ -4,7 +4,7 @@
   moravec-validate policy/demo_policy --url ws://127.0.0.1:6000   # plus a running server
   moravec-validate policy/demo_policy --run --image moravec-demo-policy:local   # start the image, then test it
 
-Add --submit to require a digest-pinned image, and --json for a machine-readable report.
+Use --submit to run the pinned image under station restrictions. Use --json for a machine-readable report.
 Exits 0 when no check fails. Nothing here executes actions on hardware.
 """
 
@@ -19,11 +19,14 @@ import socket
 import subprocess
 import sys
 import time
+from contextlib import nullcontext
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 import numpy as np
 import yaml
+
+from moravec_policy.station import station_args, station_url
 
 SCHEMA_PATH = Path(__file__).resolve().parent / "schemas" / "moravec-policy.v1.json"
 ROBOTS_PATH = Path(__file__).resolve().parent / "utils" / "robot" / "_robot_info.json"
@@ -121,27 +124,51 @@ def static_checks(manifest: dict, manifest_dir: Path, submit: bool, report: Repo
                        f"Use one of {sorted(robots)}, or add the robot to utils/robot/_robot_info.json.")
     else:
         check = manifest_dir / interface["check"]
-        if check.is_file():
+        if check.is_file() and check.resolve().is_relative_to(manifest_dir.resolve()):
             report.add("interface.check", "pass", f"native check script {interface['check']} exists")
         else:
             report.add("interface.check", "fail", f"native check script {check} not found", "FILE_MISSING",
                        "Point interface.check at a script that tests a running server.")
 
-    if (manifest_dir / "Dockerfile").is_file():
+    dockerfile = manifest_dir / "Dockerfile"
+    if dockerfile.is_file():
         report.add("files.dockerfile", "pass", "Dockerfile found beside the manifest")
+        # Check the JSON exec form used by starter images, ignoring comments and HEALTHCHECK.
+        contents = dockerfile.read_text().replace("\\\n", " ")
+        commands = re.findall(r"^\s*CMD\s+(\[.*\])\s*$", contents, re.I | re.M)
+        if commands:
+            try:
+                cmd = json.loads(commands[-1])
+                if not all(isinstance(arg, str) for arg in cmd):
+                    raise ValueError("expected a list of strings")
+            except ValueError as error:
+                report.add("files.dockerfile", "fail", f"invalid CMD: {error}", "DOCKER_CMD",
+                           "Use a JSON array of arguments for CMD.")
+            else:
+                check_serve_config(cmd, manifest_dir, report, "Dockerfile CMD")
     else:
         report.add("files.dockerfile", "warn", "no Dockerfile beside the manifest", "FILE_MISSING",
                    "Keep the Dockerfile that builds this image next to the manifest.")
-    command = manifest["serve"]["command"]
-    if "--config_path" in command:
-        config = command[command.index("--config_path") + 1] if command.index("--config_path") + 1 < len(command) else ""
-        candidates = [manifest_dir / config, manifest_dir.parent.parent / config]
-        if any(path.is_file() for path in candidates):
-            report.add("files.config", "pass", f"serve config {config} found")
-        else:
-            report.add("files.config", "fail", f"serve config {config} not found", "FILE_MISSING",
-                       "serve.command's --config_path must name a file in the policy repository.")
+    check_serve_config(manifest["serve"]["command"], manifest_dir, report, "serve.command")
 
+
+def check_serve_config(command: list[str], folder: Path, report: Report, source: str) -> None:
+    """A copied starter must launch the config and model from its own folder."""
+    from moravec_policy.setup_policy_server import parse_args_and_config
+
+    script = next((i for i, arg in enumerate(command) if Path(arg).name == "setup_policy_server.py"), None)
+    if script is None:
+        return  # custom entry point
+    folder = folder.resolve()
+    try:
+        config, cfg = parse_args_and_config(command[script + 1:], base_dir=folder.parent.parent)
+        if config.resolve().parent != folder or cfg["policy_name"] != folder.name:
+            raise ValueError(f"{config} selects {cfg['policy_name']!r}, expected {folder.name!r} in {folder}")
+    except (OSError, ValueError, KeyError, TypeError, yaml.YAMLError, SystemExit) as error:
+        report.add("files.config", "fail", f"invalid {source}: {error}", "ADAPTER_CONFIG",
+                   "Update both launch commands to use this folder's deploy.yml and set policy_name to the folder name.")
+        return
+    report.add("files.config", "pass", f"{source} selects {cfg['policy_name']}")
 
 
 def scan_secrets(manifest_dir: Path, report: Report) -> None:
@@ -179,9 +206,22 @@ def start_container(manifest: dict, image: str, docker_args: list[str], report: 
         report.add("run.secrets", "fail", f"secrets not set in this environment: {', '.join(missing)}",
                    "SECRET_MISSING", "Export each listed variable before running; values are passed by name.")
         return None, None
-    port = _free_port()
     resources = manifest["resources"]
-    cmd = ["docker", "run", "-d", "-p", f"127.0.0.1:{port}:{manifest['serve']['port']}"]
+    cmd = ["docker", "run", "-d"]
+    url = None
+    if docker_args:
+        port = _free_port()
+        cmd += ["-p", f"127.0.0.1:{port}:{manifest['serve']['port']}"]
+        url = f"ws://127.0.0.1:{port}"
+        report.add("run.station", "warn", "custom Docker options enable local mode", "LOCAL_RUN",
+                   "Remove --docker-arg to test under station restrictions.")
+    else:
+        try:
+            cmd += station_args(image)
+        except (ValueError, subprocess.CalledProcessError) as error:
+            report.add("run.station", "fail", str(getattr(error, "stderr", None) or error)[-400:],
+                       "STATION_IMAGE", "Check Docker access and the linux/amd64 image reference.")
+            return None, None
     if resources["gpu_count"]:
         cmd += ["--gpus", str(resources["gpu_count"])]
     if resources.get("shm_size_gb"):
@@ -194,13 +234,13 @@ def start_container(manifest: dict, image: str, docker_args: list[str], report: 
         report.add("run.start", "fail", f"docker run failed: {started.stderr.strip()[-400:]}", "CONTAINER_START",
                    "Check that the image exists locally or can be pulled, and that resources are available.")
         return None, None
-    report.add("run.start", "pass", f"started {image} (port {port})")
-    return started.stdout.strip(), f"ws://127.0.0.1:{port}"
+    report.add("run.start", "pass", f"started {image}")
+    return started.stdout.strip(), url
 
 
 def stop_container(container: str | None) -> None:
     if container:
-        subprocess.run(["docker", "rm", "-f", container], capture_output=True)
+        subprocess.run(["docker", "rm", "-fv", container], capture_output=True)
 
 
 def wait_ready(url: str, timeout_s: int, container: str | None, report: Report) -> bool:
@@ -209,8 +249,8 @@ def wait_ready(url: str, timeout_s: int, container: str | None, report: Report) 
     deadline, last = time.monotonic() + timeout_s, ""
     while time.monotonic() < deadline:
         try:
-            connect(url, open_timeout=3).close()
-            return report.add("serve.ready", "pass", f"policy server accepted a connection at {url}")
+            with connect(url, open_timeout=3):
+                return report.add("serve.ready", "pass", f"policy server accepted a connection at {url}")
         except Exception as error:  # still loading
             last = str(error)
         if container and subprocess.run(["docker", "inspect", "-f", "{{.State.Running}}", container],
@@ -323,11 +363,17 @@ def check_chunk(chunk, interface: dict, robot: dict, report: Report, label: str)
     return True
 
 
-def contract_checks(manifest: dict, manifest_dir: Path, url: str, report: Report) -> None:
+def contract_checks(manifest: dict, manifest_dir: Path, url: str, report: Report,
+                    container: str | None = None) -> None:
     interface = manifest["interface"]
     if interface.get("format") == "native":
         script = manifest_dir / interface["check"]
-        result = subprocess.run([sys.executable, str(script), "--url", url], capture_output=True, text=True)
+        if container:
+            loopback = f"ws://127.0.0.1:{manifest['serve']['port']}"
+            result = subprocess.run(["docker", "exec", "-i", container, "python", "-", "--url", loopback],
+                                    input=script.read_text(), capture_output=True, text=True)
+        else:
+            result = subprocess.run([sys.executable, str(script), "--url", url], capture_output=True, text=True)
         tail = (result.stdout + result.stderr).strip().splitlines()[-3:]
         report.add("native.check", "pass" if result.returncode == 0 else "fail",
                    f"{interface['check']}: " + " | ".join(tail), None if result.returncode == 0 else "NATIVE_CHECK_FAILED",
@@ -341,15 +387,19 @@ def contract_checks(manifest: dict, manifest_dir: Path, url: str, report: Report
     try:
         with WsModelClient(url=url, evaluation_id="moravec-validate", trial_id="contract",
                            request_timeout_s=timeout) as client:
+            if client.policy_name and client.policy_name != manifest_dir.resolve().name:
+                report.add("contract.adapter", "fail", f"server loaded {client.policy_name!r}", "WRONG_ADAPTER",
+                           "Start the adapter named by the policy folder.")
+                return
             client.call("reset")
             report.add("contract.reset", "pass", "reset accepted")
             latencies = []
-            for call in range(3):  # the first call is fully checked; the others are timed
+            for call in range(3):
                 client.call("update_obs", obs=synthetic_observation(interface, robot))
                 started = time.monotonic()
                 chunk = client.call("get_action")
                 latencies.append(time.monotonic() - started)
-                if call == 0 and not check_chunk(chunk, interface, robot, report, "contract"):
+                if not check_chunk(chunk, interface, robot, report, f"contract.call{call + 1}"):
                     return
             report.add("contract.latency", "pass", f"get_action took {latencies[0] * 1000:.0f} ms on the first call "
                        f"(includes warm-up) and {np.median(latencies[1:]) * 1000:.0f} ms median on the next two")
@@ -361,11 +411,10 @@ def contract_checks(manifest: dict, manifest_dir: Path, url: str, report: Report
                     report.add("contract.batch", "fail", "get_action_batch([1, 0]) did not return two chunks",
                                "BATCH_UNSUPPORTED", "Implement batching, or set interface.batching to false.")
                 else:
-                    scratch = Report(report.manifest)  # report batch chunks only if they fail
-                    if all(check_chunk(c, interface, robot, scratch, "contract.batch") for c in chunks):
-                        report.add("contract.batch", "pass", "batched observations and actions for two environments")
-                    else:
-                        report.checks += [c for c in scratch.checks if c.status == "fail"]
+                    for index, chunk in enumerate(chunks):
+                        if not check_chunk(chunk, interface, robot, report, f"contract.batch{index}"):
+                            return
+                    report.add("contract.batch", "pass", "batched observations and actions for two environments")
             client.call("reset")
             report.add("contract.reset_after", "pass", "reset after actions accepted")
     except Exception as error:
@@ -386,6 +435,16 @@ def validate(target: Path, url: str | None = None, run: bool = False, image: str
     if manifest is None:
         return report
     static_checks(manifest, manifest_path.parent, submit, report)
+    if submit:
+        if url or image or docker_args:
+            report.add("run.station", "fail", "submission must run the manifest image unchanged",
+                       "SUBMIT_OVERRIDE", "Remove --url, --image and --docker-arg for --submit.")
+        run = True
+    if run and not docker_args and manifest.get("local_only"):
+        report.add("run.station", "fail", "this example requires a network connection", "LOCAL_ONLY",
+                   "Use --url with a local server. Station policies must run offline.")
+    if not report.ok:
+        return report
     if not (url or run):
         report.add("contract", "skip", "no running policy tested; add --url or --run")
         return report
@@ -395,8 +454,10 @@ def validate(target: Path, url: str | None = None, run: bool = False, image: str
             container, url = start_container(manifest, image or manifest["image"], docker_args or [], report)
             if container is None:
                 return report
-        if wait_ready(url, manifest["serve"]["startup_timeout_s"], container, report):
-            contract_checks(manifest, manifest_path.parent, url, report)
+        endpoint = nullcontext(url) if url else station_url(container, manifest["serve"]["port"])
+        with endpoint as address:
+            if wait_ready(address, manifest["serve"]["startup_timeout_s"], container, report):
+                contract_checks(manifest, manifest_path.parent, address, report, container)
     finally:
         stop_container(container)
     return report
@@ -424,7 +485,7 @@ def main(argv=None) -> int:
     parser.add_argument("--image", help="with --run, use this local image instead of the manifest's")
     parser.add_argument("--docker-arg", action="append", default=[],
                         help="extra docker run argument, e.g. --docker-arg=-v --docker-arg=/data/weights:/weights:ro")
-    parser.add_argument("--submit", action="store_true", help="apply submission rules: the image must be pinned by digest")
+    parser.add_argument("--submit", action="store_true", help="test the pinned manifest image under station restrictions (implies --run)")
     parser.add_argument("--json", action="store_true", help="print the report as JSON")
     args = parser.parse_args(argv)
     if args.image and not args.run:

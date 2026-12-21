@@ -43,7 +43,7 @@ def build(station: Path = STATION) -> mujoco.MjModel:
 
     block = world.add_body(name="block", pos=BLOCK_START)
     block.add_freejoint(name="block_free")
-    block.add_geom(type=mujoco.mjtGeom.mjGEOM_BOX, size=[0.02, 0.02, 0.02], rgba=[0.85, 0.1, 0.1, 1], mass=0.05,
+    block.add_geom(name="block_geom", type=mujoco.mjtGeom.mjGEOM_BOX, size=[0.02, 0.02, 0.02], rgba=[0.85, 0.1, 0.1, 1], mass=0.05,
                    friction=[1.5, 0.01, 0.001], condim=4)
     world.add_geom(name="plate", type=mujoco.mjtGeom.mjGEOM_CYLINDER, size=[0.07, 0.003, 0], pos=PLATE_POS,
                    rgba=[0.15, 0.6, 0.25, 1])
@@ -109,10 +109,13 @@ class YamTabletop:
         self.act_ids = {arm: [self.model.actuator(f"{arm}_joint{j}").id for j in range(1, 7)]
                         + [self.model.actuator(f"{arm}_gripper").id] for arm in ARMS}
         self.dof_ids = {arm: [self.model.joint(f"{arm}_joint{j}").dofadr[0] for j in range(1, 7)] for arm in ARMS}
+        self._block_geom = self.model.geom("block_geom").id
+        self._plate_geom = self.model.geom("plate").id
         self._ik_data = mujoco.MjData(self.model)
         self.reset()
 
     def reset(self, arm_qpos=None, gripper: float = 1.0):
+        self._resting_since = None
         mujoco.mj_resetData(self.model, self.data)
         arm_qpos = np.zeros(6) if arm_qpos is None else np.asarray(arm_qpos, dtype=float)
         for arm in ARMS:
@@ -135,6 +138,11 @@ class YamTabletop:
                                                 np.asarray(action[f"{arm}_ee_joint_state"]).reshape(1)]))
         for _ in range(self.substeps):
             mujoco.mj_step(self.model, self.data)
+
+        if not self._resting_on_plate():
+            self._resting_since = None
+        elif self._resting_since is None:
+            self._resting_since = self.data.time
 
     def ee_pose(self, arm, data=None) -> np.ndarray:
         data = self.data if data is None else data
@@ -205,6 +213,18 @@ class YamTabletop:
         return {"instruction": instruction, "state": state,
                 "vision": {name: {"color": self.render(name)} for name in CAMERAS}}
 
-    def block_on_plate(self) -> bool:
+    def _resting_on_plate(self) -> bool:
         pos = self.data.body("block").xpos
-        return bool(np.linalg.norm(pos[:2] - PLATE_POS[:2]) < 0.06 and pos[2] < 0.05)
+        velocity = self.data.joint("block_free").qvel
+        if (np.linalg.norm(pos[:2] - PLATE_POS[:2]) >= 0.06
+                or np.linalg.norm(velocity[:3]) > 0.01
+                or np.linalg.norm(velocity[3:]) > 0.1):
+            return False
+        pair = {self._block_geom, self._plate_geom}
+        return any({c.geom1, c.geom2} == pair and c.dist <= 0 for c in self.data.contact)
+
+    def block_on_plate(self) -> bool:
+        """Require a quarter second of stable contact, sampled at control ticks."""
+        return (self._resting_since is not None
+                and self.data.time - self._resting_since >= 0.25
+                and self._resting_on_plate())
