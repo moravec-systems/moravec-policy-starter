@@ -1,0 +1,31 @@
+name: Starter checks
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  regressions:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install -e . mujoco
+      - uses: actions/checkout@v4
+        with:
+          repository: i2rt-robotics/i2rt
+          ref: 120c3c81400171174604e503943f8d1ebc891058
+          path: examples/yam_mujoco/i2rt
+          persist-credentials: false
+      - run: python -m unittest discover -s tests -v
+      - run: python scripts/demo_roundtrip.py
+      - run: for manifest in policy/*/moravec-policy.yaml; do moravec-validate "$manifest"; done
+      - name: Run a new adapter under station restrictions
+        run: |
+          python scripts/new_policy.py smoke_test
+          docker build -f policy/smoke_test/Dockerfile -t smoke-test:local .
+          moravec-validate policy/smoke_test --run --image smoke-test:local

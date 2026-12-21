@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import math
+import sys
 from collections.abc import AsyncIterator, Mapping
 from dataclasses import dataclass, field
 from typing import Any, Literal, Protocol
@@ -140,6 +141,8 @@ class PolicyEvalClient:
     _recv_task: asyncio.Task[None] | None = field(default=None, init=False)
     _pending: dict[str, asyncio.Future[Frame]] = field(default_factory=dict, init=False)
     _closed: bool = field(default=False, init=False)
+    _session_id: str = field(default_factory=lambda: uuid4().hex, init=False)
+    policy_name: str | None = field(default=None, init=False)
     _server_instance_id: str | None = field(default=None, init=False)
 
     async def _sleep_unless_closed(self, seconds: float) -> None:
@@ -251,6 +254,7 @@ class PolicyEvalClient:
                 if handshake:
                     ack = await self.hello()
                     self._check_server_identity(ack)
+                    self.policy_name = ack.payload.get("policy_name")
                     self._raise_if_closed_during_connect()
                     return ack
                 return None
@@ -286,7 +290,7 @@ class PolicyEvalClient:
                     f"policy server {self.config.url} not ready "
                     f"(attempt {attempt}/{self.config.max_connect_attempts}): "
                     f"{_compact_exception(exc)}; retrying in {self.config.connect_retry_delay_s:g}s",
-                    flush=True,
+                    file=sys.stderr, flush=True,
                 )
                 await self._sleep_unless_closed(self.config.connect_retry_delay_s)
         give_up = f"after {attempt} attempts"
@@ -525,7 +529,7 @@ class PolicyEvalClient:
 
     async def hello(self) -> Frame:
         return await self.request(
-            MessageType.HELLO, {}, timeout_s=self.config.handshake_timeout_s
+            MessageType.HELLO, {"session_id": self._session_id}, timeout_s=self.config.handshake_timeout_s
         )
 
     async def prepare_case(

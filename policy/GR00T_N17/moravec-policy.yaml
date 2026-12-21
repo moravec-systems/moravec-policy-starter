@@ -11,7 +11,7 @@ serve:
 resources:
   gpu_count: 1
   min_gpu_memory_gb: 48              # checked on a 48 GB GPU; the model may need less
-secrets: [HF_TOKEN]                  # only if the image downloads the gated Cosmos-Reason2-2B backbone at startup
+secrets: []                          # preload Cosmos at build time for station runs
 interface:
   format: native
   notes: >-

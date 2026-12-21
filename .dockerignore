@@ -10,7 +10,7 @@
 !client_server/**
 !utils/
 !utils/**
-!policy/__init__.py
+!policy/*.py
 !policy/*/*.py
 !policy/*/deploy.yml
 !policy/*/README.md

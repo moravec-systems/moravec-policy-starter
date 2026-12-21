@@ -29,7 +29,10 @@ secrets: []                          # names of environment variables Moravec mu
 interface:
   robot: yam                         # a robot in utils/robot/_robot_info.json
   action_type: joint                 # joint or ee
-  cameras: [top, left_wrist, right_wrist]
+  cameras:
+    top: [480, 640, 3]
+    left: [480, 640, 3]
+    right: [480, 640, 3]
   chunk_steps: 30                    # actions returned per get_action call
   batching: false                    # whether get_action_batch is supported
 ```
@@ -51,7 +54,34 @@ moravec-validate policy/my_policy --run --image my-policy:local  # start the ima
 moravec-validate policy/my_policy --url ws://127.0.0.1:6000      # or test a server you already started
 ```
 
-It checks the manifest against [`schemas/moravec-policy.v1.json`](schemas/moravec-policy.v1.json), looks for credentials in the policy folder, then starts the policy (with `--run`) and tests the contract: readiness, reset, and synthetic observations built from `interface`, checking the returned actions' count, keys, shapes, finite values, gripper range, unit quaternions, batching and latency. Nothing is executed on a robot. Add `--submit` to require a digest-pinned image, `--docker-arg` to pass mounts or other `docker run` options, and `--json` for a machine-readable report in which every failure carries a stable `code` and a `fix`. Moravec runs the same checks before any evaluation, then connects its evaluator to the policy from inside its container: no port is published and the policy has no network (see above).
+The validator checks the [schema](schemas/moravec-policy.v1.json), scans for credentials, and verifies the starter's launch configuration. Fix static errors before testing a server. For standard policies it checks reset, every one of three synthetic inference calls, and both batch chunks when enabled. It checks keys, lengths, shapes, finite values, gripper range and quaternion norms. Native policies supply their own self-contained Python check script. Docker runs it inside the policy container. With `--url` the script runs on your machine, so use that option only for trusted native adapters. Use `--json` for a machine-readable report. These checks never execute actions on hardware.
+
+- `--run` uses the station restrictions above, with fresh Docker volumes. The host connects to loopback through `docker exec`, which requires `python` in the image. No container port is published. Timing includes this transport.
+- `--url` tests an existing server. Passing custom `--docker-arg` options to `--run` selects local development mode with a published loopback port and a warning. Both modes leave station compatibility unverified.
+- After pushing the image, set the digest in the manifest and run `moravec-validate policy/my_policy --submit`. This runs the pinned image under station restrictions. URL, image and Docker overrides are rejected. Astra is marked `local_only: true` because it requires outbound API access.
+
+### Offline station images
+
+On a Linux amd64 GPU host with Docker BuildKit, follow the model README to download its pinned checkpoint to disk. Use the `station` build target to include it. Only pass directories containing the required model files, never home directories, credentials or a whole developer cache. Check redistribution terms before sharing an image.
+
+For [MolmoAct2](policy/MolmoAct2/README.md#setup) on YAM, run from the repo root
+
+```sh
+docker buildx build --load --platform linux/amd64 --target station \
+  --build-context checkpoint=policy/MolmoAct2/checkpoints/BimanualYAM \
+  -f policy/MolmoAct2/Dockerfile -t molmoact2:station .
+moravec-validate policy/MolmoAct2 --run --image molmoact2:station
+```
+
+For the other GPU examples, substitute the matching Dockerfile, policy directory and checkpoint context.
+
+| Adapter | `checkpoint` context | Additional preparation |
+| --- | --- | --- |
+| Pi_05 | `policy/Pi_05/checkpoints/sim-10task/14077` | The build downloads the tokenizer into the image. |
+| OpenWAM | `policy/OpenWAM/checkpoints/openwam-sim` | Include the full simulation snapshot and all required local backbones. |
+| GR00T_N17 | `policy/GR00T_N17/checkpoints/libero_spatial` | Also pass `--build-context cosmos=/path/to/Cosmos-Reason2-2B` for an authorized local backbone snapshot. |
+
+Keep the local development image separate. The default GPU build expects mounted weights and may download assets on first use. Always test the final image with a cold cache.
 
 ## Interface
 
@@ -61,6 +91,8 @@ Each `policy/<name>/model.py` exposes `Model(model_cfg)` with:
 - `update_obs(obs)`: receive the current observation.
 - `get_action()`: return an ordered list of action dictionaries.
 - Optional `update_obs_batch(obs_list)` and `get_action_batch(env_idx_list=None)` for adapters that support batching.
+
+Use one policy server per active evaluation. The first model request claims the server. Other clients can connect for health checks but their model calls are rejected until the owner disconnects. The bundled client keeps its session ID across reconnects so an interrupted request can replay. Start a new evaluation with `reset`. For batched evaluation the evaluator retains each environment's queued actions and requests new chunks only for environments whose queues have emptied.
 
 Observations carry an instruction, named cameras under `vision`, and robot state under `state`. The demo roundtrip shows three RGB cameras and joint state. That is an example, not a universal model requirement: use the selected policy's documented camera and state mapping. Images are decoded at the server boundary by the existing image utilities. GR00T instead takes its checkpoint's native `video`, `state`, and `language` dictionaries; see its example for the LIBERO mapping.
 
@@ -130,11 +162,11 @@ The checkpoint and evaluator configuration must already exist; this command does
 python scripts/demo_roundtrip.py
 ```
 
-This creates a temporary evaluator layout and local WebSocket server. Two cases per registered robot (joint and end-effector) check action shapes, observation transport, batching, and reset for the registered robot dimensions. It uses synthetic images and the zero-action demo; it neither runs model inference nor establishes simulation or physical task success. Never send the demo's zero actions to physical hardware.
+This starts a local WebSocket server. Two cases per registered robot (joint and end-effector) check action shapes, observation transport, batching, and reset for the registered robot dimensions. It uses synthetic images and the zero-action demo; it neither runs model inference nor establishes simulation or physical task success. Never send the demo's zero actions to physical hardware.
 
 ## Editing an adapter
 
-Copy `policy/demo_policy/` and set `policy_name` in `deploy.yml` to the new folder name. Implement preprocessing, inference, and action conversion in `model.py`. Document required cameras, state, units, frames, checkpoint, and trained embodiment. The evaluator owns simulation, physical control, and scoring.
+Run `python scripts/new_policy.py my_policy`. This generates `policy/my_policy/` and updates the Dockerfile, manifest and deploy config together. If copying by hand, set `policy_name` to the folder name and update **both** launch commands to use `policy/my_policy/deploy.yml`. The generated model still produces synthetic actions until you replace it. Implement preprocessing, inference, and action conversion in `model.py`. Document required cameras, state, units, frames, checkpoint, and trained embodiment. The evaluator owns simulation, physical control, and scoring.
 
 Use the Python server plus YAML as the primary serving entry point. Training and shell launch wrappers are not included. Each model README installs the model from its original repository at a pinned commit; clones land in ignored directories and weights are separate. Keep weights, credentials, and run outputs outside Git.
 

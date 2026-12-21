@@ -30,7 +30,9 @@ hf download OpenWAM/OpenWAM-Alpha-Sim-RoboDojo \
 
 This fixture requires the evaluator's ARX X5 environment configuration. It does not qualify YAM or FR3 hardware. The example uses single-environment evaluation.
 
-## Container
+## Local container
+
+For offline evaluation use the [station build](../../INTEGRATION.md#offline-station-images). The following commands use a local development image.
 
 Build from the repository root on a Linux x86_64 NVIDIA GPU host with Docker and the NVIDIA Container Toolkit:
 

@@ -2,6 +2,7 @@ import argparse
 import ast
 import asyncio
 import importlib
+from pathlib import Path
 
 import yaml
 
@@ -19,6 +20,7 @@ def main(deploy_cfg):
     server = PolicyServer(
         model,
         PolicyServerConfig(
+            policy_name=policy_name,
             host=deploy_cfg.get("host", "127.0.0.1"),
             port=int(deploy_cfg["port"]),
             ws_ping_interval_s=deploy_cfg.get("ws_ping_interval_s"),
@@ -31,20 +33,23 @@ def main(deploy_cfg):
         print("\nShutting down websocket policy server...")
 
 
-def parse_args_and_config():
+def parse_args_and_config(argv=None, *, base_dir=Path(".")):
     """Parse CLI args and YAML config, merge overrides"""
-    parser = argparse.ArgumentParser()
+    parser = argparse.ArgumentParser(add_help=argv is None)
     parser.add_argument("--config_path", "--config-path", dest="config_path", type=str, required=True, help="Path to config YAML")
     parser.add_argument("--protocol", choices=("ws",), help="Policy server protocol")
     parser.add_argument("--host", help="Policy server bind host")
     parser.add_argument("--port", type=int, help="Policy server bind port")
     parser.add_argument("--overrides", nargs=argparse.REMAINDER, help="Override config values")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
     # Load base config
-    with open(args.config_path, "r", encoding="utf-8") as f:
+    config = base_dir / args.config_path
+    with config.open(encoding="utf-8") as f:
         cfg = yaml.safe_load(f)
-    
+    if not isinstance(cfg, dict):
+        raise ValueError("Deploy configuration must be a YAML mapping")
+
     # Parse overrides: --key value pairs
 
     def _parse_val(s: str):
@@ -92,8 +97,8 @@ def parse_args_and_config():
 
     _require_non_empty("host")
     _require_non_empty("port")
-    return cfg
+    return config, cfg
 
 if __name__ == "__main__":
-    deploy_cfg = parse_args_and_config()
+    _, deploy_cfg = parse_args_and_config()
     main(deploy_cfg)

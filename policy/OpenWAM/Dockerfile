@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
 # Build from the repository root on Linux x86_64.
-FROM python:3.12.15-slim-bookworm
+FROM python:3.12.15-slim-bookworm AS runtime
 ENV PYTHONUNBUFFERED=1 PIP_NO_CACHE_DIR=1 HF_HOME=/cache/huggingface NVIDIA_DRIVER_CAPABILITIES=compute,utility
 WORKDIR /app
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -22,3 +22,11 @@ EXPOSE 6000
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10m \
     CMD python -c "from websockets.sync.client import connect; connect('ws://127.0.0.1:6000', open_timeout=3).close()"
 CMD ["python", "setup_policy_server.py", "--config_path", "policy/OpenWAM/deploy.yml", "--overrides", "host=0.0.0.0", "ckpt_dir=/weights/openwam-sim", "allow_dummy_policy=false"]
+
+# BuildKit named contexts keep weights out of the regular build context.
+FROM runtime AS station
+ENV HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 HF_HOME=/tmp/huggingface
+COPY --from=checkpoint --chmod=755 / /weights/openwam-sim/
+
+# Default image for local development with mounted weights.
+FROM runtime AS local

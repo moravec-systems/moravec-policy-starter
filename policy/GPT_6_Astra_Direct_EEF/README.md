@@ -35,7 +35,9 @@ python setup_policy_server.py --config_path policy/GPT_6_Astra_Direct_EEF/deploy
 
 Observations need `instruction`, RGB cameras under `vision`, and `left_ee_pose`, `right_ee_pose` (`[x, y, z, qw, qx, qy, qz]`) plus `left_ee_joint_state`, `right_ee_joint_state` under `state`; actions use the same keys with `action_type: ee`, and the evaluator performs inverse kinematics. Each turn is one or more model requests, so latency is seconds, and output is not deterministic.
 
-## Container
+## Local container
+
+This adapter is local only. Moravec stations block outgoing API requests.
 
 A CPU-only image of the same policy server. From the repository root:
 

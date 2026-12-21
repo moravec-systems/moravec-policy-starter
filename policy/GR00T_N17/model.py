@@ -8,6 +8,7 @@ state, and controllers to that schema.
 from __future__ import annotations
 
 import json
+from tempfile import TemporaryDirectory
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Iterator
@@ -30,30 +31,28 @@ def _resolve_cosmos_model(model_cfg: dict[str, Any]) -> str:
 
 
 @contextmanager
-def _override_processor_cosmos_model(checkpoint_dir: Path, cosmos_model: str) -> Iterator[None]:
-    """Point processor_config.json at the configured Cosmos model while the checkpoint loads."""
-    config_path = checkpoint_dir / "processor_config.json"
-    if not config_path.is_file():
-        yield
+def _processor_checkpoint(checkpoint_dir: Path, cosmos_model: str) -> Iterator[Path]:
+    """Override only processor metadata without writing to the weights mount."""
+    config = checkpoint_dir / "processor_config.json"
+    if not config.is_file():
+        yield checkpoint_dir
         return
 
-    data = json.loads(config_path.read_text(encoding="utf-8"))
-    processor_kwargs = data.setdefault("processor_kwargs", {})
-    previous = processor_kwargs.get("model_name")
-    if previous == cosmos_model:
-        yield
+    data = json.loads(config.read_text(encoding="utf-8"))
+    kwargs = data.setdefault("processor_kwargs", {})
+    if kwargs.get("model_name") == cosmos_model:
+        yield checkpoint_dir
         return
 
-    processor_kwargs["model_name"] = cosmos_model
-    config_path.write_text(json.dumps(data, indent=2), encoding="utf-8")
-    try:
-        yield
-    finally:
-        if previous is not None:
-            processor_kwargs["model_name"] = previous
-        else:
-            processor_kwargs.pop("model_name", None)
-        config_path.write_text(json.dumps(data, indent=2), encoding="utf-8")
+    kwargs["model_name"] = cosmos_model
+    with TemporaryDirectory() as temporary:
+        view = Path(temporary) / checkpoint_dir.name
+        view.mkdir()
+        for item in checkpoint_dir.iterdir():
+            if item != config:
+                (view / item.name).symlink_to(item.resolve())
+        (view / config.name).write_text(json.dumps(data), encoding="utf-8")
+        yield view
 
 
 class Model(ModelTemplate):
@@ -64,9 +63,9 @@ class Model(ModelTemplate):
         embodiment_tag = model_cfg.get("embodiment_tag", "NEW_EMBODIMENT")
         cosmos_model = _resolve_cosmos_model(model_cfg)
 
-        with _override_processor_cosmos_model(checkpoint_dir, cosmos_model):
+        with _processor_checkpoint(checkpoint_dir, cosmos_model) as model_path:
             self.policy = Gr00tPolicy(
-                model_path=str(checkpoint_dir),
+                model_path=str(model_path),
                 embodiment_tag=embodiment_tag,
                 device=model_cfg.get("device", "cuda"),
                 strict=True,

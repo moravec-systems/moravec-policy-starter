@@ -56,6 +56,7 @@ class PolicyServerConfig:
     # healthy connection (INTEGRATION.md, Configuration).
     ws_ping_interval_s: float | None = None
     ws_ping_timeout_s: float | None = None
+    policy_name: str | None = None
 
     def __post_init__(self) -> None:
         self.ws_ping_interval_s = normalize_ws_ping(
@@ -76,6 +77,11 @@ class PolicyServer:
         init=False,
         repr=False,
     )
+    # One stateful model per process. A session can resume on a replacement
+    # socket, but no other session may interleave observations and actions.
+    _owner: ServerConnection | None = field(default=None, init=False, repr=False)
+    _session: tuple[str, str] | None = field(default=None, init=False)
+    _needs_reset: bool = field(default=False, init=False)
     # Identifies this server process in HELLO_ACK; the client pins it and
     # refuses to continue if a reconnect lands on a different process (a
     # restarted server lost the model state and this cache).
@@ -151,13 +157,36 @@ class PolicyServer:
             port = self._server.sockets[0].getsockname()[1]
         return f"ws://{self.config.host}:{port}"
 
+    def _claim_model(self, socket: ServerConnection, frame: Frame, session_id: str) -> str | None:
+        """Claim before looking up replay entries or scheduling any model work."""
+        session = (frame.evaluation_id, session_id)
+        if self._owner is not None and self._owner is not socket:
+            if self._session != session or self._owner.close_code is None:
+                return "Another client owns this policy. Use one server per active evaluation."
+        if self._session != session:
+            if self._owner is socket or self._inflight:
+                return "A different evaluation is still active."
+            if self._session is not None and frame.message_type not in (MessageType.RESET, MessageType.PREPARE_CASE):
+                return "Start a new evaluation with reset before calling the policy."
+            self._needs_reset = self._session is not None
+            self._response_cache.clear()
+            self._session = session
+        self._owner = socket
+        return None
+
     async def _handle_connection(self, websocket: ServerConnection) -> None:
         send_lock = asyncio.Lock()
+        session_id = ""  # Older clients identify reconnects by evaluation_id alone.
         pending: set[asyncio.Task[None]] = set()
 
         async def respond(frame: Frame) -> None:
             try:
-                response = await self.process_frame(frame)
+                if frame.message_type in (MessageType.HELLO, MessageType.CLOSE):
+                    response = await self._dispatch_frame(frame)
+                elif error := self._claim_model(websocket, frame, session_id):
+                    response = self._error_reply(frame, ErrorCode.INVALID_FRAME, error)
+                else:
+                    response = await self.process_frame(frame)
                 if response is None:
                     await websocket.close()
                     return
@@ -204,6 +233,8 @@ class PolicyServer:
                         websocket, send_lock, bytes(raw), exc
                     )
                     continue
+                if frame.message_type == MessageType.HELLO:
+                    session_id = str(frame.payload.get("session_id", ""))
                 if len(pending) >= _MAX_INFLIGHT_RESPONSES:
                     # Backpressure: process inline instead of queuing yet
                     # another task for an overwhelmed connection.
@@ -228,6 +259,8 @@ class PolicyServer:
                     # shielded execution keeps running and its result is still
                     # cached for a retry. stop() drains (or abandons) it.
                     task.cancel()
+            if self._owner is websocket:
+                self._owner = None
 
     async def _reject_invalid_frame(
         self,
@@ -332,7 +365,12 @@ class PolicyServer:
 
     async def _execute_frame(self, frame: Frame) -> Frame | None:
         try:
-            response = await self._dispatch_frame(frame)
+            async with self._model_lock:
+                if self._needs_reset and frame.message_type == MessageType.PREPARE_CASE:
+                    await self._handle_reset(frame)
+                if self._needs_reset and frame.message_type != MessageType.RESET:
+                    raise WsError(ErrorCode.RESET_FAILED, "Reset the model before continuing.")
+                response = await self._dispatch_frame(frame)
         except WsError as exc:
             # The client only receives str(exc), so a model failure wrapped in
             # CALL_FAILED/RESET_FAILED would otherwise leave no
@@ -394,10 +432,6 @@ class PolicyServer:
             return await result
         return result
 
-    async def _call_model_method(self, method, *args: Any) -> Any:
-        async with self._model_lock:
-            return await self._invoke_method(method, *args)
-
     async def _dispatch_frame(self, frame: Frame) -> Frame | None:
         if frame.message_type == MessageType.HELLO:
             return self._reply(
@@ -407,6 +441,7 @@ class PolicyServer:
                     "ok": True,
                     "server": "moravec_policy_server",
                     "server_instance_id": self._instance_id,
+                    "policy_name": self.config.policy_name,
                 },
             )
         if frame.message_type == MessageType.PREPARE_CASE:
@@ -431,21 +466,23 @@ class PolicyServer:
 
         hook = getattr(self.model, "prepare_case", None)
         hook_result = (
-            await self._call_model_method(hook, case_meta) if callable(hook) else None
+            await self._invoke_method(hook, case_meta) if callable(hook) else None
         )
         return self._reply(
             frame, MessageType.PREPARE_CASE_ACK, _ok_payload(hook_result)
         )
 
     async def _handle_reset(self, frame: Frame) -> Frame:
+        self._needs_reset = True
         method = getattr(self.model, "reset", None)
         if not callable(method):
             raise WsError(ErrorCode.RESET_FAILED, "model.reset is not callable")
         # Reset episode state before supplying a new observation.
         try:
-            result = await self._call_model_method(method)
+            result = await self._invoke_method(method)
         except Exception as exc:
             raise WsError(ErrorCode.RESET_FAILED, str(exc)) from exc
+        self._needs_reset = False
         return self._reply(frame, MessageType.RESET_RESULT, _ok_payload(result))
 
     async def _handle_call(self, frame: Frame) -> Frame:
@@ -488,9 +525,9 @@ class PolicyServer:
         start = time.perf_counter()
         try:
             if obs is None:
-                result = await self._call_model_method(method)
+                result = await self._invoke_method(method)
             else:
-                result = await self._call_model_method(method, obs)
+                result = await self._invoke_method(method, obs)
         except Exception as exc:
             raise WsError(ErrorCode.CALL_FAILED, str(exc)) from exc
 
@@ -501,7 +538,7 @@ class PolicyServer:
     async def _handle_trial_end(self, frame: Frame) -> Frame:
         hook = getattr(self.model, "on_trial_end", None)
         hook_result = (
-            await self._call_model_method(hook, dict(frame.payload))
+            await self._invoke_method(hook, dict(frame.payload))
             if callable(hook)
             else None
         )

@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 # Build from the repository root for a Linux x86_64 NVIDIA GPU host.
 # openpi targets Python 3.11 (its .python-version); its lock has no 3.12 wheel for mujoco.
-FROM python:3.11.14-slim-bookworm
+FROM python:3.11.14-slim-bookworm AS runtime
 COPY --from=ghcr.io/astral-sh/uv:0.9.21 /uv /usr/local/bin/uv
 ENV PYTHONUNBUFFERED=1 UV_NO_CACHE=1 UV_PYTHON_DOWNLOADS=never \
     UV_PROJECT_ENVIRONMENT=/opt/venv PATH="/opt/venv/bin:$PATH" \
@@ -24,3 +24,12 @@ EXPOSE 6000
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10m \
     CMD python -c "from websockets.sync.client import connect; connect('ws://127.0.0.1:6000', open_timeout=3).close()"
 CMD ["python", "setup_policy_server.py", "--config_path", "policy/Pi_05/deploy.yml", "--host", "0.0.0.0"]
+
+# BuildKit named contexts keep weights out of the regular build context.
+FROM runtime AS station
+ENV HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 HF_HOME=/tmp/huggingface
+COPY --from=checkpoint --chmod=755 / /app/policy/Pi_05/checkpoints/sim-10task/14077/
+RUN python -c "from openpi.shared.download import maybe_download; maybe_download('gs://big_vision/paligemma_tokenizer.model', gs={'token': 'anon'})"
+
+# Default image for local development with mounted weights.
+FROM runtime AS local
