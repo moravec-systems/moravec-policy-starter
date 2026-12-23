@@ -1,51 +1,111 @@
-# Moravec policy examples
+# Moravec policy starter
 
-Serve your robot policy to Moravec's evaluator. Each example wraps one model behind the same small interface and a shared WebSocket/MessagePack server; the evaluator owns the simulator or robot, task setup, and scoring.
+Working examples of robot policies and controllers for Moravec, a simulator to try them in, and a tool that tells you whether your container will run on a Moravec station before you upload it.
 
-## Quickstart
-
-```sh
-python -m pip install -e .
-python scripts/demo_roundtrip.py
-moravec-validate policy/demo_policy
+```
+ your container                                        station
+ ──────────────                                        ───────
+ update_obs(cameras, joint state, instruction)  ◄───   sees the robot
+ get_action() → the next few joint targets      ───►   controller → robot or simulator
 ```
 
-The demo starts a local policy server, sends synthetic camera images and joint state, and checks action shapes, batching, and reset for every registered robot in joint and end-effector modes. It runs no learned model. Its zero actions can command motion under absolute control, so never send them to hardware. `moravec-validate` checks a policy's [submission manifest](INTEGRATION.md#submitting-a-policy) and, with `--run` or `--url`, tests the running policy against it.
+You write one Python class. The station owns the robot, the cameras, the controller, the scoring and the recording. The same container runs in simulation and on a real robot.
 
-## Interface
+## Start
 
-A policy is a `policy/<name>/model.py` exposing `Model(deploy_cfg)` with `reset()`, `update_obs(obs)`, and `get_action()` (plus optional batch versions). `deploy.yml` beside it selects the checkpoint and serving settings, and `setup_policy_server.py` serves it. See the [integration guide](INTEGRATION.md) for the observation and action format, remote serving, and how to write your own adapter.
+```sh
+git clone https://github.com/moravec-systems/moravec-policy-starter && cd moravec-policy-starter
+uv venv && uv pip install -e '.[sim]' && source .venv/bin/activate
+python sim/fetch_models.py                                  # robot models, about 150 MB, once
+python sim/run.py policy/small_franka --episodes 5          # videos in results/small_franka
+```
+
+That is a small trained model putting a block on a plate with a Franka arm. It needs no GPU.
 
 ## Examples
 
-| Folder | Model | Container |
-| --- | --- | --- |
-| [demo_policy](policy/demo_policy) | Synthetic actions for wiring checks | CPU |
-| [GR00T_N17](policy/GR00T_N17) | NVIDIA GR00T N1.7 VLA (LIBERO checkpoint) | GPU |
-| [Pi_05](policy/Pi_05) | Physical Intelligence π0.5 VLA via openpi | GPU |
-| [OpenWAM](policy/OpenWAM) | OpenWAM world-action model | GPU |
-| [MolmoAct2](policy/MolmoAct2) | Ai2 MolmoAct2-BimanualYAM VLA | GPU |
-| [GPT_6_Astra_Direct_EEF](policy/GPT_6_Astra_Direct_EEF) | LLM agent choosing end-effector goals via the OpenAI API | CPU, local only |
+| Folder | What it shows | Robot | Needs |
+| --- | --- | --- | --- |
+| [small_franka](policy/small_franka) | A small model you can train in minutes. **Start here.** | Franka | CPU |
+| [Pi_05](policy/Pi_05) | Physical Intelligence π0.5 | Franka | GPU |
+| [GR00T_N17](policy/GR00T_N17) | NVIDIA GR00T N1.7 | Franka | GPU |
+| [MolmoAct2](policy/MolmoAct2) | Ai2 MolmoAct2, two arms | Two YAMs | GPU |
+| [llm_agent](policy/llm_agent), [llm_agent_yam](policy/llm_agent_yam) | A hosted language model moves the arm by itself | Franka, two YAMs | CPU, a model API |
+| [planner](policy/planner) | A hosted language model picks the step, `small_franka` moves | Franka | CPU, a model API |
+| [smooth_joint_position](controllers/smooth_joint_position) | Your own controller, in C++ | Franka | |
 
-Each README covers setup, weights, the container, and validating the running container with `moravec-validate`, which requests real inference without executing actions. Model code is installed from its original repository at a pinned commit (or, for MolmoAct2, its pinned Hugging Face snapshot); download weights separately and keep them out of Git. The default GPU images use local mounts. The [station builds](INTEGRATION.md#offline-station-images) include weights for offline inference.
+[demo_policy](policy/demo_policy) returns zeros. It is the template for a new policy, not something to run on a robot.
 
-To run a YAM policy closed loop before real evaluation, use the [YAM MuJoCo check](examples/yam_mujoco/README.md): a bimanual YAM tabletop scene with top and wrist cameras for joint or end-effector policy servers.
+The Franka here has a Robotiq 2F-85 gripper, the DROID setup. Every folder has a `model.py` (the class), a `deploy.yml` (its settings), a `Dockerfile` and a `moravec-policy.yaml` (what the station needs to know).
+
+**Where the model runs is up to you.**
+
+- **In the container.** Weights go in the image. This is the usual case.
+- **A hosted model.** Declare `model_access` in the manifest. The container still has no network: the station passes its chat requests to the model and keeps the key.
+- **On your own server.** `sim/run.py --url` and `moravec-validate --url` work with a server anywhere, with a token. Hosted evaluations do not connect to a URL yet, so submit a container.
+
+## Will my container run?
+
+```sh
+docker build --platform linux/amd64 -f policy/small_franka/Dockerfile -t small-franka:local .
+moravec-validate policy/small_franka --run --image small-franka:local
+```
+
+This starts the image the way a station does (no network, read-only disk, no root), runs two short episodes with made-up observations, and checks every reply. A good image ends with:
+
+```
+  PASS  run.station: no network, read-only disk, user 10001:10001
+  PASS  serve.ready: the server answered after 6 s
+  PASS  contract.actions: 8 actions of arm_joint_state, ee_joint_state
+  PASS  contract.episodes: 4 chunks over two episodes, all valid
+This image runs under station restrictions.
+```
+
+A bad one names the cause and the fix:
+
+```
+  FAIL  serve.ready: the container exited with code 1 before serving: … Read-only file system: '/app/cache'
+        WRITES_TO_IMAGE: The disk is read-only. Write under /tmp, or declare a VOLUME for a cache.
+```
+
+A policy with `model_access` also needs `--model <id> --model-url <base URL>`, with your key in `MODEL_API_KEY`. [All the rules and error codes](INTEGRATION.md#check-your-container) are in the integration guide. The check cannot tell whether your GPU matches the station's, or whether the policy is any good.
+
+## Try it in simulation
+
+```sh
+python sim/run.py policy/small_franka                                       # server on this machine
+python sim/run.py policy/small_franka --image small-franka:local            # the image, as a station runs it
+python sim/run.py policy/small_franka --url wss://policy.example.com        # your own server
+python sim/run.py policy/small_franka --controller controllers/smooth_joint_position
+```
+
+The simulator is MuJoCo with one task, a block and a plate, on a Franka or two YAMs. The robot's joints, cameras, rates and call order match a Moravec station; the scene and its looks do not. Use it to find mistakes, not to measure a policy. It waits for every reply, so a slow model or network does not change the result. On a real robot it does.
+
+## Write your own
+
+```sh
+python scripts/new_policy.py my_policy     # copies demo_policy and renames everything
+```
+
+Edit `model.py`, fix the `interface` in `moravec-policy.yaml`, build, and check. Then push the image, put its digest in the manifest and run `moravec-validate policy/my_policy --submit`. The [integration guide](INTEGRATION.md) has the observation and action format.
 
 ## Robots
 
-`env_cfg_type` in `deploy.yml` names a robot in `utils/robot/_robot_info.json`, which supplies its arm and gripper dimensions. Two-arm robots prefix their keys with `left_` and `right_`; one-arm robots use the keys unprefixed:
+| `robot` | Setup | Arm joints | Rate | Cameras |
+| --- | --- | --- | --- | --- |
+| `droid` | Franka Panda, Robotiq 2F-85 | 7 | 15 Hz | `wrist`, `exterior_1`, `exterior_2` |
+| `yam_bimanual` | Two I2RT YAM arms, linear grippers | 6 + 6 | 25 Hz | `overhead`, `overview`, `left_wrist`, `right_wrist` |
+| `yam` | One I2RT YAM arm, linear gripper | 6 | 25 Hz | `overhead`, `overview`, `wrist` |
+| `ur5e_robotiq_2f_85` | UR5e, Robotiq 2F-85 | 6 | 15 Hz | `wrist`, `exterior_1`, `exterior_2` |
+| `ur10e_robotiq_2f_85` | UR10e, Robotiq 2F-85 | 6 | 15 Hz | `wrist`, `exterior_1`, `exterior_2` |
 
-| Robot | Key | Status |
-| --- | --- | --- |
-| YAM | `yam` | Primary target: six arm joints and one gripper per side |
-| ARX X5 | `arx_x5` | Used by the π0.5 and OpenWAM simulation checkpoints |
-| Franka FR3 Duo | `franka` | Planned; generic Franka dimensions, FR3 setup not yet qualified |
-| DROID | `droid` | One Franka Panda arm (seven joints) with a Robotiq 2F-85 gripper, as in the DROID dataset and Moravec's RoboLab stations |
+Joint limits, home pose and frames are in [`_robot_info.json`](utils/robot/_robot_info.json). The simulator covers the first two.
 
-Matching dimensions do not make a checkpoint compatible: joint order, units, gripper convention, and cameras must also agree with the evaluator, and a pretrained checkpoint may need embodiment-specific training.
+## Tests
 
-## Submitting a policy
+```sh
+python -m unittest discover -s tests                            # rules, server, simulator
+MORAVEC_CONTAINER_TESTS=1 python -m unittest tests.test_containers -v   # 19 good and broken images, about 5 minutes
+```
 
-Run `python scripts/new_policy.py my_policy` to generate a folder with matching launch commands. Implement the adapter, build its image, then run `moravec-validate policy/my_policy --submit` against the digest in the manifest. See [Submitting a policy](INTEGRATION.md#submitting-a-policy) for the format; every example folder includes a sample manifest.
-
-Source attribution and licenses are in [THIRD_PARTY.md](THIRD_PARTY.md).
+Licensed under [Apache 2.0](LICENSE). Sources and their licences are in [THIRD_PARTY.md](THIRD_PARTY.md).

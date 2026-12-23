@@ -1,0 +1,37 @@
+policy_name: llm_agent
+protocol: ws
+host: 127.0.0.1
+port: 6000
+action_type: ee
+keep_image_turns: 1         # camera frames older than this many turns are dropped from context
+# The station reports ee_pose as the panda_hand frame (where the Robotiq gripper mounts)
+# in the arm's base frame. Pointing straight down, panda_hand is this quaternion, and the
+# point between the fingertips is 0.1628 m further along its z axis.
+down_quat_wxyz: [0.0, 0.9238795, 0.3826834, 0.0]
+grasp_offset_m: 0.1628
+# Motion speed and limits used to turn each target into a chunk at the control rate.
+control_hz: 15
+max_step_m: 0.02            # 0.3 m/s
+max_step_deg: 6.0           # 90 deg/s
+max_duration_s: 10.0
+gripper_dwell_steps: 8
+bounds:                     # reachable workspace in the arm's base frame; tune per scene
+  x: [0.25, 0.85]
+  y: [-0.50, 0.50]
+  z: [0.0, 0.75]          # the tabletop is z = 0
+embodiment_notes: |
+  A single Franka Panda arm with a Robotiq 2F-85 parallel-jaw gripper, seen by an
+  exterior camera beside the table and a wrist camera on the gripper. Base frame:
+  +x points away from the robot across the table, +y to the robot's left, +z up; the
+  table surface is at z = 0.
+  Every position, commanded and reported, is the point between the fingertips
+  where an object is held. To grasp an object, name that object's own position.
+  Gripper 0 is fully closed and 1 fully open; commanding 0 closes as far as the
+  object allows.
+  The wrist camera rides the gripper: move closer or tilt to see what you are doing
+  before committing to a grasp.
+  Scale every motion to how close it is to touching something. Large moves belong in
+  free space; within about a centimetre of an object or the table, correct a few
+  millimetres at a time and re-read the cameras between moves.
+  Targets far outside the arm's reach are clamped or cannot be followed; keep targets
+  near the current grasp point, and travel first, then turn, in separate moves.

@@ -248,11 +248,13 @@ def unpack_robot_state(
 
 
 def get_robot_action_dim_info(robot):
-    """Arm and gripper dimensions for a robot named in utils/robot/_robot_info.json."""
+    """A robot from utils/robot/_robot_info.json, by id or alias, with its id added."""
     registry = load_json(os.path.join(os.path.dirname(__file__), "robot", "_robot_info.json"))
-    if robot not in registry:
-        raise ValueError(f"Unknown robot {robot!r}; expected one of {sorted(registry)}")
-    return registry[robot]
+    for name, info in registry.items():
+        if robot == name or robot in info["aliases"]:
+            return {"id": name, **info}
+    known = [name for key, info in registry.items() for name in (key, *info["aliases"])]
+    raise ValueError(f"Unknown robot {robot!r}; expected one of {known}")
 
 
 # Two image bit stream formats exist in moravec_policy data, and both decode to RGB.

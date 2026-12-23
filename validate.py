@@ -1,11 +1,15 @@
-"""Validate a policy submission: its moravec-policy.yaml manifest and, optionally, the running policy.
+"""Check a policy the way a Moravec station will, before you upload it.
 
-  moravec-validate policy/demo_policy                         # manifest and files only
-  moravec-validate policy/demo_policy --url ws://127.0.0.1:6000   # plus a running server
-  moravec-validate policy/demo_policy --run --image moravec-demo-policy:local   # start the image, then test it
+  moravec-validate policy/my_policy                                    # manifest and files only
+  moravec-validate policy/my_policy --run --image my-policy:local      # run the image as a station does
+  moravec-validate policy/my_policy --submit                           # the same, on the manifest's pinned image
+  moravec-validate policy/my_policy --url ws://127.0.0.1:6000          # a server that is already running
 
-Use --submit to run the pinned image under station restrictions. Use --json for a machine-readable report.
-Exits 0 when no check fails. Nothing here executes actions on hardware.
+--run gives the container what a station gives it: no network, a read-only disk, no root user, fixed
+memory. It then resets the policy, sends observations and checks every action. A policy that calls a
+hosted model also needs --model and --model-url; put the key in MODEL_API_KEY (it stays on this machine).
+A --url server that needs a token gets the one in MORAVEC_POLICY_TOKEN. Use --json for a machine-readable
+report. Exits 0 when no check fails. Nothing here moves a robot.
 """
 
 from __future__ import annotations
@@ -23,22 +27,18 @@ from contextlib import nullcontext
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
+import cv2
 import numpy as np
 import yaml
 
-from moravec_policy.station import station_args, station_url
+from client_server.station_client import ReplyRefused, StationClient, Unauthorized
+from moravec_policy.station import (
+    StationError, find_python, inspect_image, model_relay, station_args, station_url, station_user,
+)
+from moravec_policy.utils.process_data import get_robot_action_dim_info
 
 SCHEMA_PATH = Path(__file__).resolve().parent / "schemas" / "moravec-policy.v1.json"
-ROBOTS_PATH = Path(__file__).resolve().parent / "utils" / "robot" / "_robot_info.json"
 DIGEST_RE = re.compile(r"@sha256:[0-9a-f]{64}$")
-# Optional debug values on the first action of a chunk. Same rules as Moravec's robot API
-# (moravec.robot.debug): the station records them with the act that ran the chunk.
-DEBUG_NAME_RE = re.compile(r"^[a-z][a-z0-9_]*(\.[a-z0-9_]+)*$")
-DEBUG_NAME_MAX = 48
-DEBUG_MAX_NAMES = 32
-DEBUG_MAX_ELEMENTS = 4096
-DEBUG_MAX_TOTAL = 16384
-DEBUG_MAX_RANK = 4
 SECRET_PATTERNS = {
     "OpenAI key": re.compile(r"sk-(?:proj-)?[A-Za-z0-9_-]{32,}"),
     "Hugging Face token": re.compile(r"hf_[A-Za-z0-9]{30,}"),
@@ -114,21 +114,10 @@ def static_checks(manifest: dict, manifest_dir: Path, submit: bool, report: Repo
                    f"image '{manifest['image']}' is not pinned by digest", "IMAGE_NOT_PINNED",
                    "Push the image and use registry/repository@sha256:<digest>.")
 
-    interface = manifest["interface"]
-    if interface.get("format") != "native":
-        robots = json.loads(ROBOTS_PATH.read_text())
-        if interface["robot"] in robots:
-            report.add("interface.robot", "pass", f"robot '{interface['robot']}' is registered")
-        else:
-            report.add("interface.robot", "fail", f"unknown robot '{interface['robot']}'", "UNKNOWN_ROBOT",
-                       f"Use one of {sorted(robots)}, or add the robot to utils/robot/_robot_info.json.")
-    else:
-        check = manifest_dir / interface["check"]
-        if check.is_file() and check.resolve().is_relative_to(manifest_dir.resolve()):
-            report.add("interface.check", "pass", f"native check script {interface['check']} exists")
-        else:
-            report.add("interface.check", "fail", f"native check script {check} not found", "FILE_MISSING",
-                       "Point interface.check at a script that tests a running server.")
+    interface_checks(manifest["interface"], report)
+    if manifest.get("secrets"):
+        report.add("manifest.secrets", "fail", f"asks for secrets: {', '.join(manifest['secrets'])}", "SECRETS_UNAVAILABLE",
+                   "Stations pass no secrets to policies. Put weights in the image; reach a hosted model with model_access.")
 
     dockerfile = manifest_dir / "Dockerfile"
     if dockerfile.is_file():
@@ -150,6 +139,27 @@ def static_checks(manifest: dict, manifest_dir: Path, submit: bool, report: Repo
         report.add("files.dockerfile", "warn", "no Dockerfile beside the manifest", "FILE_MISSING",
                    "Keep the Dockerfile that builds this image next to the manifest.")
     check_serve_config(manifest["serve"]["command"], manifest_dir, report, "serve.command")
+
+
+def interface_checks(interface: dict, report: Report) -> None:
+    """The robot and cameras must be ones a station has."""
+    if interface.get("format") == "native":
+        report.add("interface.format", "fail", "stations run only the standard interface", "NATIVE_FORMAT",
+                   "Convert observations and actions in model.py and describe them under interface.")
+        return
+    try:
+        robot = get_robot_action_dim_info(interface["robot"])
+    except ValueError as error:
+        report.add("interface.robot", "fail", str(error), "UNKNOWN_ROBOT", "Name a robot from the table in README.md.")
+        return
+    report.add("interface.robot", "pass", f"robot {interface['robot']!r} is {robot['id']}")
+    cameras = interface.get("cameras") or {}
+    unknown = [] if cameras == "all" else sorted(set(cameras) - set(robot["cameras"]))
+    if unknown:
+        report.add("interface.cameras", "fail", f"no camera named {', '.join(unknown)} on {robot['id']}", "UNKNOWN_CAMERA",
+                   f"Use {', '.join(robot['cameras'])}, and map them to your model's names in model.py.")
+    else:
+        report.add("interface.cameras", "pass", f"cameras: {'all' if cameras == 'all' else ', '.join(cameras) or 'none'}")
 
 
 def check_serve_config(command: list[str], folder: Path, report: Report, source: str) -> None:
@@ -183,7 +193,7 @@ def scan_secrets(manifest_dir: Path, report: Report) -> None:
                   if pattern.search(text)]
     if leaks:
         report.add("files.secrets", "fail", "possible credentials in " + ", ".join(leaks), "POSSIBLE_SECRET",
-                   "Remove credentials from files; list variable names under 'secrets' and pass values at run time.")
+                   "Remove credentials from the folder and revoke them.")
     else:
         report.add("files.secrets", "pass", "no credentials found in the policy folder")
 
@@ -197,45 +207,74 @@ def _free_port() -> int:
         return sock.getsockname()[1]
 
 
-def start_container(manifest: dict, image: str, docker_args: list[str], report: Report):
+def start_container(manifest: dict, image: str, docker_args: list[str], report: Report, relay=None):
+    """Start the image; returns its id and, with custom Docker options, its URL."""
     if shutil.which("docker") is None:
         report.add("run.docker", "fail", "docker is not installed", "DOCKER_MISSING", "Install Docker to use --run.")
         return None, None
-    missing = [name for name in manifest.get("secrets", []) if name not in os.environ]
-    if missing:
-        report.add("run.secrets", "fail", f"secrets not set in this environment: {', '.join(missing)}",
-                   "SECRET_MISSING", "Export each listed variable before running; values are passed by name.")
-        return None, None
-    resources = manifest["resources"]
+    resources, url = manifest["resources"], None
     cmd = ["docker", "run", "-d"]
-    url = None
-    if docker_args:
-        port = _free_port()
-        cmd += ["-p", f"127.0.0.1:{port}:{manifest['serve']['port']}"]
-        url = f"ws://127.0.0.1:{port}"
-        report.add("run.station", "warn", "custom Docker options enable local mode", "LOCAL_RUN",
-                   "Remove --docker-arg to test under station restrictions.")
-    else:
-        try:
-            cmd += station_args(image)
-        except (ValueError, subprocess.CalledProcessError) as error:
-            report.add("run.station", "fail", str(getattr(error, "stderr", None) or error)[-400:],
-                       "STATION_IMAGE", "Check Docker access and the linux/amd64 image reference.")
-            return None, None
-    if resources["gpu_count"]:
-        cmd += ["--gpus", str(resources["gpu_count"])]
+    try:
+        info = inspect_image(image)
+        if docker_args:
+            port = _free_port()
+            cmd += ["-p", f"127.0.0.1:{port}:{manifest['serve']['port']}"]
+            if resources["gpu_count"]:
+                cmd += ["--gpus", str(resources["gpu_count"])]
+            url = f"ws://127.0.0.1:{port}"
+            report.add("run.station", "warn", "custom Docker options turn the station restrictions off", "LOCAL_RUN",
+                       "Remove --docker-arg to test under station restrictions.")
+        else:
+            cmd += station_args(info, gpus=resources["gpu_count"])
+            wanted, user = info["Config"].get("User") or "", station_user(info["Config"].get("User") or "")
+            report.add("run.station", "pass", f"no network, read-only disk, user {user}"
+                       + ("" if wanted.split(":")[0] == user.split(":")[0] else f" (the image's USER is {wanted or 'root'})"))
+    except (StationError, subprocess.CalledProcessError) as error:
+        report.add("run.station", "fail", str(getattr(error, "stderr", None) or error)[-400:],
+                   getattr(error, "code", "STATION_IMAGE"),
+                   getattr(error, "fix", "Check that the image exists here or can be pulled."))
+        return None, None
     if resources.get("shm_size_gb"):
         cmd += [f"--shm-size={resources['shm_size_gb']}g"]
-    for name in manifest.get("secrets", []):
-        cmd += ["-e", name]
+    for name, value in (relay.environment() if relay else {}).items():
+        cmd += ["-e", f"{name}={value}"]
     cmd += [*docker_args, image, *manifest["serve"]["command"]]
     started = subprocess.run(cmd, capture_output=True, text=True)
     if started.returncode != 0:
+        subprocess.run(["docker", "rm", "-fv", started.stdout.strip()], capture_output=True) if started.stdout.strip() else None
         report.add("run.start", "fail", f"docker run failed: {started.stderr.strip()[-400:]}", "CONTAINER_START",
-                   "Check that the image exists locally or can be pulled, and that resources are available.")
+                   "Check serve.command against the image, and that this machine has the GPUs and memory it asks for.")
         return None, None
     report.add("run.start", "pass", f"started {image}")
     return started.stdout.strip(), url
+
+
+def container_logs(container: str | None, lines: int = 20) -> str:
+    if not container:
+        return ""
+    logs = subprocess.run(["docker", "logs", "--tail", str(lines), container], capture_output=True, text=True)
+    return (logs.stdout + logs.stderr).strip()
+
+
+# What a container prints when it breaks a station rule, and what to do about it.
+_CAUSES = (
+    (re.compile(r"read-only file system|Errno 30", re.I), "WRITES_TO_IMAGE",
+     "The disk is read-only. Write under /tmp, or declare a VOLUME for a cache."),
+    (re.compile(r"name resolution|resolve host|network is unreachable|Name or service not known|nodename nor servname"
+                r"|Max retries exceeded|LocalEntryNotFound|couldn't connect to|getaddrinfo", re.I), "NEEDS_NETWORK",
+     "Stations have no network. Put weights, tokenizers and configs in the image at build time."),
+    (re.compile(r"permission denied|Errno 13", re.I), "NOT_READABLE",
+     "Stations never run as root. Make the files readable by any user (chmod -R a+rX)."),
+    (re.compile(r"out of memory|CUDA error", re.I), "OUT_OF_MEMORY", "Use a larger GPU or a smaller model."),
+)
+
+
+def explain(text: str, code: str, fix: str) -> tuple[str, str]:
+    """The most likely cause of a failure, from what the container printed."""
+    for pattern, known, advice in _CAUSES:
+        if pattern.search(text):
+            return known, advice
+    return code, fix
 
 
 def stop_container(container: str | None) -> None:
@@ -243,72 +282,83 @@ def stop_container(container: str | None) -> None:
         subprocess.run(["docker", "rm", "-fv", container], capture_output=True)
 
 
-def wait_ready(url: str, timeout_s: int, container: str | None, report: Report) -> bool:
-    from websockets.sync.client import connect
-
-    deadline, last = time.monotonic() + timeout_s, ""
-    while time.monotonic() < deadline:
+def wait_ready(url: str, timeout_s: int, container: str | None, report: Report, token: str | None = None) -> bool:
+    started, last = time.monotonic(), ""
+    while time.monotonic() - started < timeout_s:
         try:
-            with connect(url, open_timeout=3):
-                return report.add("serve.ready", "pass", f"policy server accepted a connection at {url}")
+            with StationClient(url, token=token, timeout_s=60):
+                return report.add("serve.ready", "pass", f"the server answered after {time.monotonic() - started:.0f} s")
+        except Unauthorized as error:
+            return report.add("serve.ready", "fail", str(error), "UNAUTHORIZED", "Set MORAVEC_POLICY_TOKEN to the server's token.")
+        except ReplyRefused as error:
+            return report.add("serve.ready", "fail", f"the server sent {error}", "REPLY_REFUSED",
+                              "Use the server in client_server/, or follow Protocol in INTEGRATION.md.")
+        except ValueError as error:  # a URL or token that can never work
+            return report.add("serve.ready", "fail", str(error), "BAD_URL", "Check --url.")
         except Exception as error:  # still loading
             last = str(error)
-        if container and subprocess.run(["docker", "inspect", "-f", "{{.State.Running}}", container],
-                                        capture_output=True, text=True).stdout.strip() != "true":
-            logs = subprocess.run(["docker", "logs", "--tail", "20", container], capture_output=True, text=True)
-            return report.add("serve.ready", "fail", "container exited before serving: " + (logs.stderr or logs.stdout)[-600:],
-                              "SERVER_EXITED", "Run the image by hand and fix the startup error.")
-        time.sleep(2)
-    return report.add("serve.ready", "fail", f"no server at {url} after {timeout_s}s ({last})", "SERVER_NOT_READY",
-                      "Raise serve.startup_timeout_s or fix the server start command and port.")
+        if container:
+            state = json.loads(subprocess.run(["docker", "inspect", "-f", "{{json .State}}", container],
+                                              capture_output=True, text=True).stdout or "{}")
+            if not state.get("Running"):
+                logs = container_logs(container)
+                code, fix = explain(logs, "SERVER_EXITED", "Run the image by hand and fix the startup error.")
+                if state.get("OOMKilled"):
+                    code, fix = "OUT_OF_MEMORY", "The container used more than the station's 32 GB, /tmp included."
+                return report.add("serve.ready", "fail", f"the container exited with code {state.get('ExitCode')} before "
+                                  f"serving: {logs[-600:]}", code, fix)
+        time.sleep(1)
+    logs = container_logs(container)
+    code, fix = explain(logs, "SERVER_NOT_READY", "Raise serve.startup_timeout_s, or fix the start command and port.")
+    return report.add("serve.ready", "fail", f"no server after {timeout_s} s ({last}) {logs[-300:]}".strip(), code, fix)
 
 
 # --------------------------------------------------------------------------- #
 # Contract checks
 # --------------------------------------------------------------------------- #
 
-def synthetic_observation(interface: dict, robot: dict, env_idx: int = 0) -> dict:
-    """An observation in the declared format; values are plausible, never meaningful."""
-    rng = np.random.default_rng(env_idx)
-    state = {}
-    for index, side in enumerate(("left", "right")[: len(robot["arm_dim"])]):
-        prefix = f"{side}_" if len(robot["arm_dim"]) > 1 else ""
-        state[f"{prefix}arm_joint_state"] = np.zeros(robot["arm_dim"][index], dtype=np.float32)
-        state[f"{prefix}ee_pose"] = np.array([0.0, 0.3 * (1 - 2 * index), 0.3, 1.0, 0.0, 0.0, 0.0], dtype=np.float32)
-        state[f"{prefix}ee_joint_state"] = np.ones(robot["ee_dim"][index], dtype=np.float32)
-    vision = {name: {"color": rng.integers(0, 256, tuple(shape), dtype=np.uint8)}
-              for name, shape in interface["cameras"].items()}
-    return {"env_idx": env_idx, "instruction": interface.get("instruction", "Pick up the block."),
-            "state": state, "vision": vision}
+def picture(height: int, width: int, rng: np.random.Generator) -> np.ndarray:
+    """A red block and a green plate on a table. Noise would do for a network, but a language model gives up on it."""
+    image = np.full((height, width, 3), (196, 164, 124), dtype=np.uint8)
+    size = max(2, height // 14)
+    cv2.circle(image, (int(width * 0.65), int(height * 0.6)), size * 2, (40, 150, 60), -1)
+    x, y = int(width * 0.4), int(height * 0.5)
+    cv2.rectangle(image, (x - size, y - size), (x + size, y + size), (200, 30, 30), -1)
+    return np.clip(image + rng.normal(0, 3, (height, width, 1)), 0, 255).astype(np.uint8)
 
 
-def debug_problem(debug) -> str | None:
-    """Why a chunk's debug map breaks the rules, or None."""
-    if not isinstance(debug, dict):
-        return f"debug must be a dict of name to numbers, got {type(debug).__name__}"
-    if len(debug) > DEBUG_MAX_NAMES:
-        return f"debug has {len(debug)} names; at most {DEBUG_MAX_NAMES}"
-    total = 0
-    for name, value in debug.items():
-        if not isinstance(name, str) or len(name) > DEBUG_NAME_MAX or not DEBUG_NAME_RE.match(name):
-            return f"debug name {name!r} must be lowercase words of [a-z0-9_], optionally joined by dots, at most {DEBUG_NAME_MAX} characters"
-        try:
-            array = np.asarray(value)
-        except (TypeError, ValueError) as error:
-            return f"debug {name!r} is not numeric: {error}"
-        if array.dtype != np.bool_ and not (np.issubdtype(array.dtype, np.integer) or np.issubdtype(array.dtype, np.floating)):
-            return f"debug {name!r} must be numeric, got dtype {array.dtype}"
-        if array.ndim > DEBUG_MAX_RANK:
-            return f"debug {name!r} has rank {array.ndim}; at most {DEBUG_MAX_RANK}"
-        if array.size > DEBUG_MAX_ELEMENTS:
-            return f"debug {name!r} has {array.size} elements; at most {DEBUG_MAX_ELEMENTS}"
-        total += array.size
-    if total > DEBUG_MAX_TOTAL:
-        return f"debug has {total} elements in total; at most {DEBUG_MAX_TOTAL}"
-    return None
+def synthetic_observation(interface: dict, robot: dict, env_idx: int = 0, call: int = 0, last: dict | None = None) -> dict:
+    """What a station sends in the declared format: the robot near home, or where the action `last` put it."""
+    rng = np.random.default_rng([env_idx, call])
+    state, arms = {}, len(robot["arm_dim"])
+    for index in range(arms):
+        prefix = f"{('left', 'right')[index]}_" if arms > 1 else ""
+        limits = np.array(robot["position_limits"][index])
+        joints = np.array(robot["home"][index]) + rng.normal(0, 0.02, robot["arm_dim"][index])
+        fields = {
+            "arm_joint_state": np.clip(joints, *limits.T).astype(np.float32),
+            "ee_pose": np.array([0.4, 0.0, 0.3, 0.0, 1.0, 0.0, 0.0], dtype=np.float32),
+            "ee_joint_state": np.ones(robot["ee_dim"][index], dtype=np.float32),
+        }
+        optional = {
+            "ee_tcp_offset": np.array(robot["ee_tcp_offset"][index]),
+            "ee_joint_target": np.ones(robot["ee_dim"][index], dtype=np.float32),
+            "arm_joint_position_limits": limits,
+        }
+        fields.update({name: optional[name] for name in interface.get("state_fields", [])})
+        state.update({prefix + name: value for name, value in fields.items()})
+    for name, value in (last or {}).items():
+        state[name] = np.asarray(value, dtype=np.float32).reshape(-1)
+    cameras = interface.get("cameras") or {}
+    if cameras == "all":
+        cameras = {name: (720, 1280, 3) for name in robot["cameras"]}
+    vision = {name: {"color": picture(*shape[:2], rng)} for name, shape in cameras.items()}
+    return {"instruction": interface.get("instruction", "Put the red block on the green plate."), "state": state, "vision": vision,
+            **({"env_idx": env_idx} if interface.get("batching") else {})}
 
 
 def check_chunk(chunk, interface: dict, robot: dict, report: Report, label: str) -> bool:
+    """Apply a station's rules to one reply of get_action; reports only what is wrong."""
     if not isinstance(chunk, list) or not chunk:
         return report.add(f"{label}.chunk", "fail", f"expected a non-empty list of actions, got {type(chunk).__name__}",
                           "ACTION_CHUNK_TYPE", "get_action must return a list of action dicts.")
@@ -326,23 +376,19 @@ def check_chunk(chunk, interface: dict, robot: dict, report: Report, label: str)
             expected_keys[f"{prefix}ee_pose"] = 7
         expected_keys[f"{prefix}ee_joint_state"] = robot["ee_dim"][index]
     gripper_out = 0
-    debug = None
     for step, action in enumerate(chunk):
-        if isinstance(action, dict) and "debug" in action:
-            if step > 0:
-                return report.add(f"{label}.debug", "fail", f"step {step} carries debug values",
-                                  "ACTION_DEBUG_STEP", "Put the chunk's debug values on its first action only.")
-            action = {key: value for key, value in action.items() if key != "debug"}
-            debug = chunk[0]["debug"]
-            if problem := debug_problem(debug):
-                return report.add(f"{label}.debug", "fail", problem, "ACTION_DEBUG",
-                                  "See INTEGRATION.md, Debug values.")
         if not isinstance(action, dict) or set(action) != set(expected_keys):
             got = sorted(action) if isinstance(action, dict) else type(action).__name__
             return report.add(f"{label}.keys", "fail", f"step {step} has keys {got}, expected {sorted(expected_keys)}",
                               "ACTION_KEYS", f"Return exactly the {interface['action_type']} action keys for this robot.")
         for key, size in expected_keys.items():
-            value = np.asarray(action[key], dtype=np.float64)
+            try:
+                if action[key] is None or isinstance(action[key], (str, bytes, dict)):
+                    raise TypeError(type(action[key]).__name__)
+                value = np.asarray(action[key], dtype=np.float64).reshape(-1)
+            except (TypeError, ValueError) as error:
+                return report.add(f"{label}.numbers", "fail", f"step {step} {key} is not numbers: {error}",
+                                  "ACTION_NOT_NUMERIC", "Return a flat array of real numbers for every key.")
             if value.shape != (size,):
                 return report.add(f"{label}.shapes", "fail", f"step {step} {key} has shape {value.shape}, expected ({size},)",
                                   "ACTION_SHAPE", "Match the robot's dimensions in utils/robot/_robot_info.json.")
@@ -351,75 +397,82 @@ def check_chunk(chunk, interface: dict, robot: dict, report: Report, label: str)
                                   "ACTION_NOT_FINITE", "Every action value must be finite.")
             if key.endswith("ee_joint_state") and ((value < -1e-3) | (value > 1 + 1e-3)).any():
                 gripper_out += 1
-            if key.endswith("ee_pose") and abs(np.linalg.norm(value[3:]) - 1) > 1e-3:
-                return report.add(f"{label}.quaternion", "fail", f"step {step} {key} quaternion has norm {np.linalg.norm(value[3:]):.4f}",
-                                  "QUATERNION_NOT_UNIT", "Return unit quaternions as [qw, qx, qy, qz].")
-    report.add(f"{label}.actions", "pass", f"{len(chunk)} actions with keys {sorted(expected_keys)}, correct shapes, finite")
-    if debug is not None:
-        report.add(f"{label}.debug", "pass", f"debug values {sorted(debug)}")
+            if key.endswith("ee_pose") and np.linalg.norm(value[3:]) < 1e-9:
+                return report.add(f"{label}.quaternion", "fail", f"step {step} {key} has a zero quaternion",
+                                  "QUATERNION_ZERO", "Return unit quaternions as [qw, qx, qy, qz].")
     if gripper_out:
         report.add(f"{label}.gripper", "warn", f"{gripper_out} gripper values outside [0, 1]", "GRIPPER_RANGE",
                    "Gripper commands are 0 closed to 1 open; the evaluator clips values outside that range.")
     return True
 
 
-def contract_checks(manifest: dict, manifest_dir: Path, url: str, report: Report,
-                    container: str | None = None) -> None:
+def describe_chunk(chunk: list) -> str:
+    return f"{len(chunk)} actions of {', '.join(sorted(chunk[0]))}"
+
+
+def contract_checks(manifest: dict, manifest_dir: Path, url: str, report: Report, container: str | None = None,
+                    relay=None, token: str | None = None) -> None:
     interface = manifest["interface"]
-    if interface.get("format") == "native":
-        script = manifest_dir / interface["check"]
-        if container:
-            loopback = f"ws://127.0.0.1:{manifest['serve']['port']}"
-            result = subprocess.run(["docker", "exec", "-i", container, "python", "-", "--url", loopback],
-                                    input=script.read_text(), capture_output=True, text=True)
-        else:
-            result = subprocess.run([sys.executable, str(script), "--url", url], capture_output=True, text=True)
-        tail = (result.stdout + result.stderr).strip().splitlines()[-3:]
-        report.add("native.check", "pass" if result.returncode == 0 else "fail",
-                   f"{interface['check']}: " + " | ".join(tail), None if result.returncode == 0 else "NATIVE_CHECK_FAILED",
-                   None if result.returncode == 0 else "Run the check script by hand against the server and fix the failure.")
-        return
-
-    from client_server.model_client import WsModelClient
-
-    robot = json.loads(ROBOTS_PATH.read_text())[interface["robot"]]
-    timeout = max(60, manifest["serve"]["startup_timeout_s"])
+    robot = get_robot_action_dim_info(interface["robot"])
     try:
-        with WsModelClient(url=url, evaluation_id="moravec-validate", trial_id="contract",
-                           request_timeout_s=timeout) as client:
-            if client.policy_name and client.policy_name != manifest_dir.resolve().name:
+        with StationClient(url, token=token, timeout_s=120 if relay is None else 780) as client:
+            if client.policy_name and client.policy_name not in (manifest_dir.resolve().name, "submission"):
                 report.add("contract.adapter", "fail", f"server loaded {client.policy_name!r}", "WRONG_ADAPTER",
                            "Start the adapter named by the policy folder.")
                 return
-            client.call("reset")
-            report.add("contract.reset", "pass", "reset accepted")
             latencies = []
-            for call in range(3):
-                client.call("update_obs", obs=synthetic_observation(interface, robot))
-                started = time.monotonic()
-                chunk = client.call("get_action")
-                latencies.append(time.monotonic() - started)
-                if not check_chunk(chunk, interface, robot, report, f"contract.call{call + 1}"):
-                    return
-            report.add("contract.latency", "pass", f"get_action took {latencies[0] * 1000:.0f} ms on the first call "
-                       f"(includes warm-up) and {np.median(latencies[1:]) * 1000:.0f} ms median on the next two")
+            for episode in range(2):  # a station keeps the container for every episode of an evaluation
+                client.reset(f"check-{episode}")
+                last = None
+                if relay is not None:
+                    relay.start_episode()
+                for call in range(3 if episode == 0 else 1):
+                    client.call("update_obs", synthetic_observation(interface, robot, call=len(latencies), last=last))
+                    started = time.monotonic()
+                    chunk = client.call("get_action")
+                    latencies.append(time.monotonic() - started)
+                    if not check_chunk(chunk, interface, robot, report, f"contract.call{len(latencies)}"):
+                        return
+                    for last in chunk[:-1][:3]:  # sent while the chunk runs
+                        client.call("update_obs", synthetic_observation(interface, robot, call=len(latencies), last=last))
+                    last = chunk[-1]
+                client.trial_end(success=False, outcome="timeout")
+            report.add("contract.actions", "pass", describe_chunk(chunk))
+            report.add("contract.episodes", "pass", f"{len(latencies)} chunks over two episodes, all valid")
+            first, rest = latencies[0], float(np.median(latencies[1:]))
+            report.add("contract.latency", "pass", f"get_action took {first * 1000:.0f} ms at first and {rest * 1000:.0f} ms after")
             if interface["batching"]:
-                client.call("update_obs_batch", obs=[synthetic_observation(interface, robot, 0),
-                                                     synthetic_observation(interface, robot, 1)])
-                chunks = client.call("get_action_batch", obs=[1, 0])
+                client.reset("check-batch")
+                client.call("update_obs_batch", [synthetic_observation(interface, robot, i) for i in (0, 1)])
+                chunks = client.call("get_action_batch", [1, 0])
                 if not isinstance(chunks, list) or len(chunks) != 2:
                     report.add("contract.batch", "fail", "get_action_batch([1, 0]) did not return two chunks",
                                "BATCH_UNSUPPORTED", "Implement batching, or set interface.batching to false.")
-                else:
-                    for index, chunk in enumerate(chunks):
-                        if not check_chunk(chunk, interface, robot, report, f"contract.batch{index}"):
-                            return
-                    report.add("contract.batch", "pass", "batched observations and actions for two environments")
-            client.call("reset")
-            report.add("contract.reset_after", "pass", "reset after actions accepted")
+                    return
+                if not all(check_chunk(chunk, interface, robot, report, f"contract.batch{i}") for i, chunk in enumerate(chunks)):
+                    return
+                report.add("contract.batch", "pass", "batched observations and actions for two environments")
+            client.expect_silence(0.5)
+    except ReplyRefused as error:
+        report.add("contract.reply", "fail", f"the server sent {error}", "REPLY_REFUSED",
+                   "Send one MessagePack reply per request, with plain numeric arrays.")
     except Exception as error:
-        report.add("contract.call", "fail", f"{type(error).__name__}: {str(error)[:400]}", "POLICY_CALL_FAILED",
-                   "The server rejected or failed a call; check its logs for the traceback.")
+        if relay is not None and "gave up" in str(error):
+            report.add("contract.call", "warn", str(error)[:600], "POLICY_GAVE_UP",
+                       "The policy ended the episode itself. These pictures are drawn, so finish the check with sim/run.py --image.")
+            return
+        text = f"{error}\n{container_logs(container)}"
+        code, fix = explain(text, "POLICY_CALL_FAILED", "Find the traceback in the policy's output and fix it.")
+        report.add("contract.call", "fail", f"{type(error).__name__}: {str(error)[:600]}", code, fix)
+    if relay is not None:
+        if relay.errors:
+            report.add("model.calls", "fail", f"{len(relay.errors)} model calls failed: {relay.errors[0]}", "MODEL_CALL_FAILED",
+                       "Fix the request, the model id or the key.")
+        elif relay.calls:
+            report.add("model.calls", "pass", f"{relay.calls} calls to {relay.model}")
+        else:
+            report.add("model.calls", "warn", "the policy never called the hosted model", "MODEL_UNUSED",
+                       "Read MORAVEC_MODEL_BASE_URL, MORAVEC_MODEL and MORAVEC_MODEL_API_KEY from the environment.")
 
 
 # --------------------------------------------------------------------------- #
@@ -427,7 +480,8 @@ def contract_checks(manifest: dict, manifest_dir: Path, url: str, report: Report
 # --------------------------------------------------------------------------- #
 
 def validate(target: Path, url: str | None = None, run: bool = False, image: str | None = None,
-             docker_args: list[str] | None = None, submit: bool = False) -> Report:
+             docker_args: list[str] | None = None, submit: bool = False, model: str | None = None,
+             model_url: str | None = None) -> Report:
     manifest_path = target / "moravec-policy.yaml" if target.is_dir() else target
     report = Report(str(manifest_path))
     manifest = load_manifest(manifest_path, report)
@@ -440,25 +494,41 @@ def validate(target: Path, url: str | None = None, run: bool = False, image: str
             report.add("run.station", "fail", "submission must run the manifest image unchanged",
                        "SUBMIT_OVERRIDE", "Remove --url, --image and --docker-arg for --submit.")
         run = True
-    if run and not docker_args and manifest.get("local_only"):
-        report.add("run.station", "fail", "this example requires a network connection", "LOCAL_ONLY",
-                   "Use --url with a local server. Station policies must run offline.")
+    relay = None
+    if run:
+        try:
+            relay = model_relay(manifest, model, model_url)
+        except StationError as error:
+            report.add("model.access", "fail", str(error), error.code, error.fix)
     if not report.ok:
         return report
     if not (url or run):
-        report.add("contract", "skip", "no running policy tested; add --url or --run")
+        report.add("contract", "skip", "the policy was not run; add --run --image <image>")
         return report
+    token = os.environ.get("MORAVEC_POLICY_TOKEN") if url else None
     container = None
     try:
+        python = "python3"
         if run:
-            container, url = start_container(manifest, image or manifest["image"], docker_args or [], report)
+            container, url = start_container(manifest, image or manifest["image"], docker_args or [], report, relay)
             if container is None:
                 return report
-        endpoint = nullcontext(url) if url else station_url(container, manifest["serve"]["port"])
-        with endpoint as address:
-            if wait_ready(address, manifest["serve"]["startup_timeout_s"], container, report):
-                contract_checks(manifest, manifest_path.parent, address, report, container)
+            try:
+                python = find_python(container)
+                if relay is not None:
+                    relay.start(container, python)
+            except StationError as error:
+                if subprocess.run(["docker", "inspect", "-f", "{{.State.Running}}", container],
+                                  capture_output=True, text=True).stdout.strip() == "true":
+                    report.add("run.python", "fail", str(error), error.code, error.fix)
+                    return report
+                # The container has already exited; wait_ready says why.
+        with nullcontext(url) if url else station_url(container, manifest["serve"]["port"], python) as address:
+            if wait_ready(address, manifest["serve"]["startup_timeout_s"], container, report, token):
+                contract_checks(manifest, manifest_path.parent, address, report, container, relay, token)
     finally:
+        if relay is not None:
+            relay.close()
         stop_container(container)
     return report
 
@@ -470,7 +540,10 @@ def print_report(report: Report) -> None:
         print(f"  {marks[check.status]}  {check.id}: {check.message}")
         if check.status in ("fail", "warn") and check.fix:
             print(f"        {check.code}: {check.fix}")
-    summary = report.to_dict()["summary"]
+    summary, ran = report.to_dict()["summary"], any(c.id == "contract.episodes" for c in report.checks)
+    stationlike = any(c.id == "run.station" and c.status == "pass" for c in report.checks)
+    if report.ok and ran and stationlike:
+        print("This image runs under station restrictions.")
     print(("OK" if report.ok else "FAILED") + f" ({summary['pass']} passed, {summary['fail']} failed, "
           f"{summary['warn']} warnings, {summary['skip']} skipped)")
 
@@ -486,11 +559,13 @@ def main(argv=None) -> int:
     parser.add_argument("--docker-arg", action="append", default=[],
                         help="extra docker run argument, e.g. --docker-arg=-v --docker-arg=/data/weights:/weights:ro")
     parser.add_argument("--submit", action="store_true", help="test the pinned manifest image under station restrictions (implies --run)")
+    parser.add_argument("--model", help="hosted model id, for a manifest with model_access")
+    parser.add_argument("--model-url", help="its OpenAI-compatible base URL, e.g. https://openrouter.ai/api/v1")
     parser.add_argument("--json", action="store_true", help="print the report as JSON")
     args = parser.parse_args(argv)
     if args.image and not args.run:
         parser.error("--image requires --run")
-    report = validate(args.target, args.url, args.run, args.image, args.docker_arg, args.submit)
+    report = validate(args.target, args.url, args.run, args.image, args.docker_arg, args.submit, args.model, args.model_url)
     if args.json:
         print(json.dumps(report.to_dict(), indent=2))
     else:

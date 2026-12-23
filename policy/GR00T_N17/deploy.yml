@@ -1,9 +1,13 @@
-# Released NVIDIA LIBERO spatial checkpoint; simulation test fixture, not YAM.
 policy_name: GR00T_N17
 protocol: ws
 host: 127.0.0.1
 port: 6000
-embodiment_tag: libero_sim
-model_dir: checkpoints/libero_spatial
-cosmos_model_path: nvidia/Cosmos-Reason2-2B
+action_type: joint
+model_path: /weights/GR00T-N1.7-DROID     # nvidia/GR00T-N1.7-DROID, put in the image at build time
+embodiment_tag: oxe_droid_relative_eef_relative_joint
 device: cuda
+image_size: [180, 320]      # what NVIDIA's DROID client sends
+actions_per_chunk: 8        # of the 40 it predicts
+cameras:                    # station camera names
+  exterior: [exterior_1]
+  wrist: [wrist]

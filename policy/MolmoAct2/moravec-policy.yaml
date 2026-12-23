@@ -1,23 +1,22 @@
-# Sample submission manifest: see INTEGRATION.md#submitting-a-policy.
+# See INTEGRATION.md#submitting-a-policy.
 schema: moravec.policy/v1
 name: molmoact2-bimanual-yam
 version: "8dcbed6"
 image: registry.example.com/team/molmoact2@sha256:<digest>
-checkpoint: /app/policy/MolmoAct2/checkpoints/BimanualYAM
+checkpoint: /opt/models/molmoact2-yam
 serve:
   command: [python, setup_policy_server.py, --config_path, policy/MolmoAct2/deploy.yml, --host, 0.0.0.0]
   port: 6000
-  startup_timeout_s: 600
+  startup_timeout_s: 900
 resources:
   gpu_count: 1
   min_gpu_memory_gb: 48              # checked on a 48 GB GPU; the model may need less
-secrets: []
 interface:
-  robot: yam
+  robot: yam_bimanual
   action_type: joint
   cameras:
-    top: [480, 640, 3]
-    left: [480, 640, 3]
-    right: [480, 640, 3]
-  chunk_steps: 30
+    overhead: [360, 640, 3]            # the size the checkpoint was trained on
+    left_wrist: [360, 640, 3]
+    right_wrist: [360, 640, 3]
+  chunk_steps: 30                      # trained at 30 Hz; hosted YAM stations run 25
   batching: false

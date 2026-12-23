@@ -25,7 +25,6 @@
       "maxLength": 512,
       "description": "Container image. Submissions must pin it by digest: registry/repository@sha256:<64 hex>."
     },
-    "local_only": {"type": "boolean", "description": "Requires resources outside the station sandbox."},
     "checkpoint": {
       "type": ["string", "null"],
       "description": "Path of the weights inside the image, or null for policies without weights."
@@ -66,6 +65,18 @@
       "items": {"type": "string", "pattern": "^[A-Z_][A-Z0-9_]*$"},
       "description": "Names (never values) of environment variables the policy needs at run time."
     },
+    "model_access": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["api"],
+      "properties": {
+        "api": {
+          "const": "openai_chat_completions",
+          "description": "The API the policy calls: OpenAI Chat Completions (POST /v1/chat/completions, GET /v1/models)."
+        }
+      },
+      "description": "The policy calls a hosted language model while it runs. A station gives it no network: it gives it MORAVEC_MODEL_BASE_URL, an endpoint on the container's own loopback that relays the calls to the model the evaluation names (moravec.eval/v1 `model`), and MORAVEC_MODEL_API_KEY, a placeholder to send as the API key. The policy needs no provider key and names none under secrets. Such a policy runs only in evaluations that name a model, on the lockstep clock."
+    },
     "interface": {
       "oneOf": [{"$ref": "#/$defs/standard_interface"}, {"$ref": "#/$defs/native_interface"}]
     }
@@ -95,11 +106,22 @@
           "enum": ["joint", "ee"],
           "description": "joint: {side}_arm_joint_state; ee: {side}_ee_pose as [x, y, z, qw, qx, qy, qz]. Both add {side}_ee_joint_state (gripper, 0 closed to 1 open)."
         },
+        "state_fields": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {"enum": ["ee_tcp_offset", "ee_joint_target", "arm_joint_position_limits"]},
+          "description": "Optional additional observations in state, available to every standard policy. Omission retains the starter state layout. Each field uses the same arm prefix as ee_pose (empty for a single arm). ee_tcp_offset is float64[3], metres from the reported end-effector origin to the mounted tool point, expressed in that end-effector frame. ee_joint_target is float32[1], the last commanded opening (0 closed, 1 open), omitted when the backend has no setpoint. arm_joint_position_limits is float64[arm_dof,2], the robot definition's lower and upper position bounds in arm_joint_state order (radians for revolute joints, metres for prismatic joints). These are observation-only fields."
+        },
         "cameras": {
-          "type": "object",
-          "propertyNames": {"pattern": "^[A-Za-z0-9_]+$"},
-          "additionalProperties": {"$ref": "#/$defs/image_shape"},
-          "description": "Camera names the policy reads under obs['vision'], with their image shapes."
+          "oneOf": [
+            {
+              "type": "object",
+              "propertyNames": {"pattern": "^[A-Za-z0-9_]+$"},
+              "additionalProperties": {"$ref": "#/$defs/image_shape"}
+            },
+            {"const": "all"}
+          ],
+          "description": "Camera names and requested RGB shapes under obs['vision'], or all to receive every station camera at its native resolution and name."
         },
         "chunk_steps": {
           "oneOf": [{"type": "integer", "minimum": 1}, {"const": "variable"}],
