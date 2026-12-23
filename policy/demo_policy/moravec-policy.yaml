@@ -1,4 +1,4 @@
-# Sample submission manifest: see INTEGRATION.md#submitting-a-policy.
+# See INTEGRATION.md#submitting-a-policy.
 schema: moravec.policy/v1
 name: demo-policy
 version: "1.0.0"
@@ -10,9 +10,8 @@ serve:
   startup_timeout_s: 60
 resources:
   gpu_count: 0
-secrets: []
 interface:
-  robot: yam
+  robot: droid
   action_type: joint
   cameras: {}                        # ignores observation content
   chunk_steps: 2

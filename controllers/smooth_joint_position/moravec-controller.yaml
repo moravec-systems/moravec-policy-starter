@@ -1,0 +1,14 @@
+# Controller manifest (moravec.controller/v1). Checked against
+# schemas/controller-manifest.schema.json by scripts/validate_manifest.py and by
+# `moravec controller build` / `push`.
+schema: moravec.controller/v1
+name: smooth_joint_position        # a-z, 0-9, _ and -; shown in the console's controller list
+embodiment: droid                  # the robot it is built for (DROID: one Franka Panda arm + gripper)
+library: build/libsmooth_joint_position.so   # Linux x86_64 shared library, relative to this file
+command: joint_position            # what mv_update writes (L3); joint_effort would be L4
+accepts: [joint_position]          # policy action kinds it can follow
+rate_hz: 1000                      # mv_update calls per second
+budget_us: 200                     # worst case per mv_update; an overrun faults the episode
+params:                            # passed to mv_configure as YAML
+  velocity_scale: 0.5
+  position_margin: 0.02

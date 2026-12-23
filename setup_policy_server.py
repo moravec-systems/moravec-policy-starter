@@ -1,12 +1,11 @@
 import argparse
 import ast
-import asyncio
 import importlib
 from pathlib import Path
 
 import yaml
 
-from client_server.model_server import PolicyServer, PolicyServerConfig
+from client_server.model_server import serve_model
 
 
 def main(deploy_cfg):
@@ -17,20 +16,14 @@ def main(deploy_cfg):
     policy_name = deploy_cfg["policy_name"]
     module = importlib.import_module(f"moravec_policy.policy.{policy_name}.model")
     model = module.Model(deploy_cfg)
-    server = PolicyServer(
+    serve_model(
         model,
-        PolicyServerConfig(
-            policy_name=policy_name,
-            host=deploy_cfg.get("host", "127.0.0.1"),
-            port=int(deploy_cfg["port"]),
-            ws_ping_interval_s=deploy_cfg.get("ws_ping_interval_s"),
-            ws_ping_timeout_s=deploy_cfg.get("ws_ping_timeout_s"),
-        ),
+        policy_name=policy_name,
+        host=deploy_cfg.get("host", "127.0.0.1"),
+        port=int(deploy_cfg["port"]),
+        ws_ping_interval_s=deploy_cfg.get("ws_ping_interval_s"),
+        ws_ping_timeout_s=deploy_cfg.get("ws_ping_timeout_s"),
     )
-    try:
-        asyncio.run(server.serve_forever())
-    except KeyboardInterrupt:
-        print("\nShutting down websocket policy server...")
 
 
 def parse_args_and_config(argv=None, *, base_dir=Path(".")):

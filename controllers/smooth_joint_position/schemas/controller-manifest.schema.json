@@ -1,0 +1,40 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.moravecsystems.com/robot/v1/controller-manifest.schema.json",
+  "title": "Moravec controller manifest (moravec-controller.yaml)",
+  "description": "Declares a controller (L3, L4) for one embodiment. The station loads it into its real-time loop through the C ABI in controllers/include/moravec_controller.h, or runs it as an ONNX model.",
+  "type": "object",
+  "required": ["schema", "name", "embodiment", "command", "accepts", "rate_hz", "budget_us"],
+  "additionalProperties": false,
+  "oneOf": [{ "required": ["library"] }, { "required": ["model"] }],
+  "properties": {
+    "schema": { "const": "moravec.controller/v1" },
+    "name": { "type": "string", "pattern": "^[a-z0-9][a-z0-9_-]{0,62}$" },
+    "embodiment": { "type": "string", "description": "Arm config id the controller is built for, for example droid." },
+    "library": { "type": "string", "description": "Path to the shared library built by moravec controller build." },
+    "model": {
+      "type": "object",
+      "description": "A learned controller run by the station with ONNX Runtime on the CPU.",
+      "required": ["path"],
+      "additionalProperties": false,
+      "properties": {
+        "path": { "type": "string" },
+        "inputs": { "type": "array", "items": { "enum": ["joint_position", "joint_velocity", "joint_effort", "gripper", "ee_poses", "target"] } }
+      }
+    },
+    "command": {
+      "enum": ["joint_position", "joint_velocity", "joint_effort"],
+      "description": "What mv_update writes. joint_effort is L4; the others are L3."
+    },
+    "accepts": {
+      "type": "array",
+      "items": { "enum": ["joint_position", "joint_velocity", "ee_pose", "ee_delta"] },
+      "minItems": 1,
+      "uniqueItems": true,
+      "description": "Target kinds the controller can follow; the station advertises these in its spec."
+    },
+    "rate_hz": { "type": "number", "exclusiveMinimum": 0, "maximum": 4000 },
+    "budget_us": { "type": "integer", "minimum": 1, "description": "Worst-case time per mv_update call. An overrun switches the arm to the default controller." },
+    "params": { "type": "object", "description": "Passed to mv_configure as YAML." }
+  }
+}

@@ -1,13 +1,12 @@
-# Research checkpoint for the ARX X5 simulation fixture; see README for provenance.
 policy_name: Pi_05
 protocol: ws
 host: 127.0.0.1
 port: 6000
-env_cfg_type: arx_x5
-task_name: stack_bowls
 action_type: joint
-eval_batch: false
-model_path: checkpoints/sim-10task/14077
-# Normalization stats under <model_path>/assets/<asset_id>.
-asset_id: arx_x5_sim
-adapt_to_pi: false
+# openpi's public π0.5-DROID joint-position checkpoint, put in the image at build time.
+model_path: /opt/openpi-data/openpi-assets/checkpoints/pi05_droid_jointpos
+action_horizon: 15          # what the checkpoint predicts
+actions_per_chunk: 15       # one second at 15 Hz
+cameras:                    # station camera names
+  exterior: [exterior_1]
+  wrist: [wrist]

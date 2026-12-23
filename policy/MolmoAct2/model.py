@@ -15,25 +15,14 @@ from moravec_policy.utils.process_data import (
 )
 
 NORM_TAG = "yam_dual_molmoact2"
-CAMERAS = (
-    ("top", "cam_high", "cam_head", "top_camera"),
-    ("left", "cam_left_wrist", "left_camera"),
-    ("right", "cam_right_wrist", "right_camera"),
-)
+CAMERAS = ("overhead", "left_wrist", "right_wrist")  # the checkpoint's top, left and right
 
 
 def encode_images(observation):
     """Preserve the checkpoint's top, left-wrist, right-wrist RGB order."""
     images = []
-    for names in CAMERAS:
-        vision = observation["vision"]
-        name = next((name for name in names if name in vision), None)
-        if name is None:
-            raise KeyError(f"Missing camera; expected one of {names}")
-        value = vision[name]
-        if isinstance(value, dict):
-            value = value.get("color", value.get("rgb"))
-        array = np.asarray(value)
+    for name in CAMERAS:
+        array = np.asarray(observation["vision"][name]["color"])
         if array.ndim != 3 or array.shape[-1] != 3 or array.dtype != np.uint8:
             raise ValueError(f"Camera {name} must contain HWC uint8 RGB pixels")
         images.append(Image.fromarray(array))
@@ -45,9 +34,9 @@ class Model(ModelTemplate):
         super().__init__()
         if model_cfg.get("action_type", "joint") != "joint":
             raise ValueError("MolmoAct2 BimanualYAM requires absolute joint actions")
-        if model_cfg.get("env_cfg_type") != "yam":
-            raise ValueError("This example supports only the BimanualYAM checkpoint and yam environment")
-        self.robot_action_dim_info = get_robot_action_dim_info("yam")
+        if model_cfg.get("env_cfg_type") != "yam_bimanual":
+            raise ValueError("This example supports only the BimanualYAM checkpoint on yam_bimanual")
+        self.robot_action_dim_info = get_robot_action_dim_info("yam_bimanual")
         if any(self.robot_action_dim_info.get(key) != value for key, value in
                {"arm_dim": [6, 6], "ee_dim": [1, 1]}.items()):
             raise ValueError("YAM requires six arm joints and one gripper per side")

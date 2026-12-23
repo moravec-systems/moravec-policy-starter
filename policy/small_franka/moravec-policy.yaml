@@ -1,0 +1,21 @@
+# See INTEGRATION.md#submitting-a-policy.
+schema: moravec.policy/v1
+name: small-franka
+version: "1.0.0"
+image: registry.example.com/team/small-franka@sha256:<digest>
+checkpoint: /app/policy/small_franka/weights.pt
+serve:
+  command: [python, setup_policy_server.py, --config_path, policy/small_franka/deploy.yml, --host, 0.0.0.0]
+  port: 6000
+  startup_timeout_s: 120
+resources:
+  gpu_count: 0
+interface:
+  robot: droid                         # one Franka Panda arm with a Robotiq 2F-85
+  action_type: joint
+  cameras:
+    wrist: [90, 160, 3]
+    exterior_1: [90, 160, 3]
+  chunk_steps: 8                       # 0.53 s at 15 Hz
+  batching: false
+  instruction: Put the red block on the green plate.

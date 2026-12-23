@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import hmac
 import inspect
 import logging
+import os
 import time
 from collections import OrderedDict
 from dataclasses import dataclass, field
@@ -57,6 +59,8 @@ class PolicyServerConfig:
     ws_ping_interval_s: float | None = None
     ws_ping_timeout_s: float | None = None
     policy_name: str | None = None
+    # When set, a client must open the connection with `Authorization: Bearer <token>`.
+    token: str | None = field(default=None, repr=False)
 
     def __post_init__(self) -> None:
         self.ws_ping_interval_s = normalize_ws_ping(
@@ -114,8 +118,15 @@ class PolicyServer:
             compression=None,
             ping_interval=self.config.ws_ping_interval_s,
             ping_timeout=self.config.ws_ping_timeout_s,
+            process_request=self._authorize if self.config.token else None,
         )
         logger.info("websocket policy server listening on %s", self.url)
+
+    def _authorize(self, connection: ServerConnection, request: Any) -> Any:
+        given = request.headers.get("Authorization", "")
+        if not hmac.compare_digest(given.encode(), f"Bearer {self.config.token}".encode()):
+            return connection.respond(401, "Send Authorization: Bearer <token>.\n")
+        return None
 
     async def stop(self) -> None:
         if self._server is None:
@@ -544,3 +555,14 @@ class PolicyServer:
         )
         return self._reply(frame, MessageType.TRIAL_END_ACK, _ok_payload(hook_result))
 
+
+def serve_model(model: Any, *, host: str = "127.0.0.1", port: int = 6000, **config: Any) -> None:
+    """Serve any object with reset(), update_obs(obs) and get_action() until interrupted.
+
+    Clients need the token in MORAVEC_POLICY_TOKEN when that is set.
+    """
+    settings = PolicyServerConfig(host=host, port=port, token=os.environ.get("MORAVEC_POLICY_TOKEN") or None, **config)
+    try:
+        asyncio.run(PolicyServer(model, settings).serve_forever())
+    except KeyboardInterrupt:
+        print("\nShutting down the policy server...")

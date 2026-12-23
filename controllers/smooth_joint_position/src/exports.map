@@ -1,0 +1,7 @@
+/* Linux linker version script: export the controller ABI (mv_*) and nothing else.
+   Hidden visibility alone is not enough with libstdc++, whose headers mark
+   namespace std visible, so template instantiations would leak. */
+{
+  global: mv_*;
+  local: *;
+};

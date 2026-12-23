@@ -1,0 +1,21 @@
+π0.5-DROID (pi05_droid_jointpos), as packaged in this image
+==========================================================
+
+The model weights in /opt/openpi-data/openpi-assets/checkpoints/pi05_droid_jointpos and the tokenizer in
+/opt/openpi-data/big_vision/paligemma_tokenizer.model were downloaded unmodified from Physical Intelligence's public
+openpi assets (gs://openpi-assets) and Google's big_vision assets (gs://big_vision), at the generations and sha256
+listed in weights.sha256.
+
+The π0.5 model is built on PaliGemma. PaliGemma is a Gemma model:
+
+    Gemma is provided under and subject to the Gemma Terms of Use found at ai.google.dev/gemma/terms
+
+Use of these weights is subject to those terms, including the Gemma Prohibited Use Policy
+(ai.google.dev/gemma/prohibited_use_policy), whose restrictions apply to anyone you share them with. The Gemma
+terms as shipped by openpi are in LICENSE_GEMMA.txt beside this file.
+
+openpi (https://github.com/Physical-Intelligence/openpi, commit 215abfb217dbac7d5f1273282331b9b1866c0479) is
+Copyright Physical Intelligence and licensed under the Apache License, Version 2.0; its LICENSE is at
+/opt/openpi/LICENSE in this image.
+
+This notice is informational and is not legal advice.

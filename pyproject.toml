@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "moravec-policy-starter"
-version = "0.0.1"
+version = "0.1.0"
 requires-python = ">=3.10"
 dependencies = [
     "numpy>=1.23",
@@ -17,6 +17,9 @@ dependencies = [
     "jsonschema>=4.18",
 ]
 
+[project.optional-dependencies]
+sim = ["mujoco==4.2.0"]
+
 [project.scripts]
 moravec-validate = "moravec_policy.validate:main"
 
@@ -27,10 +30,12 @@ packages = [
     "moravec_policy",
     "moravec_policy.policy",
     "moravec_policy.policy.demo_policy",
-    "moravec_policy.policy.GPT_6_Astra_Direct_EEF",
-    "moravec_policy.policy.GR00T_N17",
+    "moravec_policy.policy.small_franka",
+    "moravec_policy.policy.planner",
+    "moravec_policy.policy.llm_agent",
+    "moravec_policy.policy.llm_agent_yam",
     "moravec_policy.policy.Pi_05",
-    "moravec_policy.policy.OpenWAM",
+    "moravec_policy.policy.GR00T_N17",
     "moravec_policy.policy.MolmoAct2",
     "moravec_policy.utils",
     "client_server",

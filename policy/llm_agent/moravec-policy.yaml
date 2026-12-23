@@ -1,0 +1,23 @@
+# See INTEGRATION.md#submitting-a-policy.
+schema: moravec.policy/v1
+name: llm-agent
+version: "1.0.0"
+image: registry.example.com/team/llm-agent@sha256:<digest>
+checkpoint: null
+serve:
+  command: [python, setup_policy_server.py, --config_path, policy/llm_agent/deploy.yml, --host, 0.0.0.0]
+  port: 6000
+  startup_timeout_s: 60
+resources:
+  gpu_count: 0
+model_access:                          # the station relays its model calls: no key, no network
+  api: openai_chat_completions
+interface:
+  robot: droid
+  action_type: ee
+  state_fields: [ee_joint_target, arm_joint_position_limits]
+  cameras:                             # every camera is shown to the model
+    exterior_1: [180, 320, 3]
+    wrist: [180, 320, 3]
+  chunk_steps: variable                # one interpolated move per call
+  batching: false

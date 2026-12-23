@@ -1,0 +1,19 @@
+MolmoAct2-BimanualYAM, as packaged in this image
+==========================================
+
+The files in /opt/models/molmoact2-yam (weights, configuration, model code, processor and tokenizer files,
+norm_stats.json) were downloaded unmodified from the Allen Institute for AI's public Hugging Face repository
+allenai/MolmoAct2-BimanualYAM, at commit 8dcbed66f2380e4393189c303ea72488eb9e63c2 and with the sizes and sha256 listed in
+weights.sha256.
+
+Ai2 states the model's licence in the MolmoAct2 repository (https://github.com/allenai/molmoact2, README, "License",
+read at commit 6070080a20321b4f498ab30f28e1d09ac465edb7):
+
+    This model is licensed under Apache 2.0. It is intended for research and educational use in accordance with
+    Ai2's Responsible Use Guidelines (https://allenai.org/responsible-use).
+
+The code in that repository is also under the Apache License, Version 2.0. The Hugging Face repository itself carries
+no licence tag at the pinned commit. The text of the Apache License, Version 2.0 is at
+/app/LICENSE in this image and at https://www.apache.org/licenses/LICENSE-2.0.
+
+This notice is informational and is not legal advice.

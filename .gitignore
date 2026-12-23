@@ -33,9 +33,12 @@ MUJOCO_LOG.TXT
 
 # Pinned model sources cloned during setup
 /policy/Pi_05/openpi/
-/policy/OpenWAM/OpenWAM/
 
 # Local package build output
 /build/
 /dist/
-/examples/yam_mujoco/i2rt/
+
+# Simulator models, demonstrations and locally built controllers
+/sim/models/
+/policy/small_franka/training/data/
+/controllers/*/build*/

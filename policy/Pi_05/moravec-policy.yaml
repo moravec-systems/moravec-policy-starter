@@ -1,23 +1,22 @@
-# Sample submission manifest: see INTEGRATION.md#submitting-a-policy.
+# See INTEGRATION.md#submitting-a-policy.
 schema: moravec.policy/v1
-name: pi05-arx-x5
-version: "sim-10task-14077"
-image: registry.example.com/team/pi05@sha256:<digest>
-checkpoint: /app/policy/Pi_05/checkpoints/sim-10task/14077
+name: pi05-droid
+version: "pi05_droid_jointpos"
+image: registry.example.com/team/pi05-droid@sha256:<digest>
+checkpoint: /opt/openpi-data/openpi-assets/checkpoints/pi05_droid_jointpos
 serve:
   command: [python, setup_policy_server.py, --config_path, policy/Pi_05/deploy.yml, --host, 0.0.0.0]
   port: 6000
-  startup_timeout_s: 900
+  startup_timeout_s: 1800
 resources:
   gpu_count: 1
-  min_gpu_memory_gb: 48              # checked on a 48 GB GPU; the model may need less
-secrets: []
+  min_gpu_memory_gb: 10                # about 7 GB measured with XLA preallocation off
+  shm_size_gb: 2
 interface:
-  robot: arx_x5
+  robot: droid
   action_type: joint
   cameras:
-    cam_high: [480, 640, 3]
-    cam_left_wrist: [480, 640, 3]
-    cam_right_wrist: [480, 640, 3]
-  chunk_steps: 50
+    exterior_1: [180, 320, 3]
+    wrist: [180, 320, 3]
+  chunk_steps: 15
   batching: false

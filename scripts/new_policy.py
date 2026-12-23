@@ -10,7 +10,7 @@ def create_policy(root: Path, name: str) -> Path:
     template = root / "policy/demo_policy"
     dest = root / "policy" / name
     dest.mkdir()
-    for filename in ("__init__.py", "model.py", "deploy.py", "deploy.yml", "Dockerfile", "moravec-policy.yaml"):
+    for filename in ("__init__.py", "model.py", "deploy.yml", "Dockerfile", "moravec-policy.yaml"):
         text = (template / filename).read_text()
         (dest / filename).write_text(text.replace("demo_policy", name).replace("demo-policy", name.replace("_", "-")))
     return dest
